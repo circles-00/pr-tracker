@@ -256,8 +256,7 @@ async function stepInDevelop(gl: GitLabClient, watch: Watch, cfg: RepoConfig): P
     const created = await gl.createMr(watch.projectId, {
       source_branch: promo.from,
       target_branch: promo.to,
-      title: `Release: ${promo.from} → ${promo.to}`,
-      description: `Opened automatically by PR Tracker after !${watch.iid} was merged.`,
+      title: `Merge ${promo.from} into ${promo.to}`,
       remove_source_branch: false,
     });
 
