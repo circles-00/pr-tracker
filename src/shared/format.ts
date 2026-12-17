@@ -16,15 +16,10 @@ export function severityToTone(severity: NotifySeverity): Tone {
   }
 }
 
-/** True when the change goes through the repo's configured promotion (e.g. develop → master). */
 export function isPromotionPath(watch: Pick<Watch, 'targetBranch' | 'promotion'>, repo?: RepoConfig): boolean {
   return Boolean(repo?.promotion && (watch.promotion || watch.targetBranch === repo.promotion.from));
 }
 
-/**
- * The branch whose CI decides that a change is deployed: the promotion target for promoted changes,
- * otherwise the branch the MR / PR was merged into.
- */
 export function deployBranchOf(watch: Pick<Watch, 'targetBranch' | 'promotion'>, repo?: RepoConfig): string {
   return isPromotionPath(watch, repo) ? repo!.promotion!.to : watch.targetBranch;
 }

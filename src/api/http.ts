@@ -54,7 +54,6 @@ function extractErrorMessage(data: unknown, fallbackText: string): string {
   return fallbackText.slice(0, 200) || 'Unknown error';
 }
 
-/** Authenticated JSON client shared by the GitLab and GitHub adapters. GETs are cached per instance. */
 export abstract class ApiClient {
   private readonly cache = new Map<string, Promise<unknown>>();
 
@@ -141,7 +140,6 @@ export abstract class ApiClient {
     return this.cache.get(key) as Promise<T>;
   }
 
-  /** Caches an arbitrary request (e.g. a GraphQL POST) for the lifetime of this client. */
   protected memo<T>(key: string, load: () => Promise<T>): Promise<T> {
     if (!this.cache.has(key)) {
       const promise = load();

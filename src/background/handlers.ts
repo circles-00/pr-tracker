@@ -77,7 +77,6 @@ async function patchWatch(key: string, fn: (watch: Watch) => void): Promise<void
   });
 }
 
-/** Explains, in the user's terms, why a URL cannot be watched with the current accounts. */
 async function assertCanWatch(target: Target): Promise<void> {
   const { name } = PROVIDER_META[target.provider];
   const [account, settings] = await Promise.all([getAccount(target.provider), storage.get('settings')]);
@@ -97,7 +96,6 @@ async function connect(provider: ProviderId, signIn: () => Promise<void>): Promi
     try {
       return await ensureMe(await createClient(provider));
     } catch (err) {
-      // Do not keep credentials we could not use.
       await auth.signOut(provider);
       const reason = err instanceof Error ? err.message : String(err);
       throw new Error(`${PROVIDER_META[provider].name} did not accept these credentials. ${reason}`);
@@ -186,7 +184,6 @@ export function createMessageHandlers(): MessageHandlers {
     githubDeviceStart: () => auth.startGitHubDeviceFlow(),
 
     githubDevicePoll: async ({ deviceCode }) => {
-      // Polling only stores the token once GitHub has authorized it; then it is verified like any sign-in.
       const status = await auth.pollGitHubDeviceFlow(deviceCode);
       if (status !== 'done') return { status };
 

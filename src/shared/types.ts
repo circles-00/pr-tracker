@@ -23,7 +23,7 @@ export interface Rule {
   authors: string[];
   repos: string[];
   targetBranches: string[];
-  /** Providers this rule applies to; missing or empty means all connected providers. */
+  // NOTE: undefined or empty = all connected providers.
   providers?: ProviderId[];
   notify: NotifyPrefs;
   autoPromote: AutoPromote;
@@ -36,9 +36,8 @@ export interface RepoConfig {
   path: string;
   deployBranch: string;
   promotion: { from: string; to: string } | null;
-  /** Branches whose MRs / PRs rules pick up in this repo; empty means any. Missing means not detected yet. */
+  // NOTE: empty = any branch, undefined = not detected yet.
   targetBranches?: string[];
-  /** The last detection, shown next to the branches so the suggestion is explainable. */
   targetStats?: TargetBranchStats & { detectedAt: string };
 }
 
@@ -239,7 +238,6 @@ export interface GitLabApprovals {
 export type WatchPatch = Partial<Pick<Watch, 'muted' | 'autoPromote' | 'notify'>>;
 
 export interface TargetBranchStats {
-  /** How many recent MRs / PRs were looked at. */
   sample: number;
   ranked: { branch: string; count: number }[];
   suggested: string[];

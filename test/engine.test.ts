@@ -312,10 +312,8 @@ const glWatch = (mr: GitLabMergeRequest, autoPromote: AutoPromote, notify = ALL_
 const titles = () => notifications.map((n) => n.title);
 
 test('feature → develop → auto promotion → master pipeline → deployed', async () => {
-  // Pre-multi-provider installs stored a single GitLab login under `auth`.
   local.auth = { kind: 'pat', token: 't' };
   local.settings = { baseUrl: 'https://gitlab.com', oauthClientId: '', pollMinutes: 1 };
-  // Promotion is opt-in per repo.
   local.repos = { [PID]: { projectId: PID, path: 'g/app', deployBranch: 'master', promotion: { from: 'develop', to: 'master' } } };
   await runPollTick();
   assert.equal(local.auth, undefined, 'legacy auth key removed');
@@ -536,11 +534,9 @@ test('notifies for new open threads from others, ignores comments/resolved/own t
   assert.equal(notifications.at(-1)!.title, '💬 New open thread');
   assert.match(notifications.at(-1)!.message, /@sam: Please handle null here/);
 
-  // Deduplicated on subsequent ticks
   await runPollTick();
   assert.equal(notifications.length, before + 1);
 
-  // Disabled via settings toggle
   await store.update('settings', (s) => ({ ...s, notifyNewThreads: false }));
   state.discussions.push({
     id: 'd-open-2',
@@ -564,7 +560,6 @@ test('notifies when required approvals are reached (defaults to 2 when repo has 
     all[w.key] = w;
   });
 
-  // 1 approval is not enough when repo reports approvals_required = 0 (fallback = 2)
   state.approvals = {
     approved: true,
     approvals_required: 0,
@@ -575,7 +570,6 @@ test('notifies when required approvals are reached (defaults to 2 when repo has 
   await runPollTick();
   assert.equal(notifications.length, before);
 
-  // 2 approvals satisfies fallback of 2
   state.approvals = {
     approved: true,
     approvals_required: 0,
@@ -587,7 +581,6 @@ test('notifies when required approvals are reached (defaults to 2 when repo has 
   assert.equal(notifications.at(-1)!.title, '👍 MR approved');
   assert.match(notifications.at(-1)!.message, /Approved by @alice, @bob \(2\/2\)/);
 
-  // Deduplicated on subsequent ticks
   await runPollTick();
   assert.equal(notifications.length, before + 1);
 

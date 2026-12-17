@@ -3,7 +3,6 @@ import type { Me } from '../shared/types';
 
 export type ChangeRequestState = 'open' | 'merged' | 'closed';
 
-/** A GitLab merge request or a GitHub pull request. */
 export interface ChangeRequest {
   projectId: ProjectId;
   projectPath: string;
@@ -14,25 +13,19 @@ export interface ChangeRequest {
   targetBranch: string;
   webUrl: string;
   headSha: string;
-  /** The commit that landed on the target branch, when the provider knows it. */
   mergeSha: string | null;
   draft: boolean;
   autoMergeEnabled: boolean;
   author: string;
   mergeStatus?: string;
   nodeId?: string;
-  /** GitLab ships this inline with the MR; GitHub needs a separate lookup. */
   headPipeline?: Pipeline | null;
 }
 
-/** Search hits: enough to identify a change request. GitHub search results lack branches. */
 export type ChangeRequestHit = Pick<ChangeRequest, 'projectId' | 'projectPath' | 'number' | 'state'> &
   Partial<ChangeRequest>;
 
-/**
- * A GitLab pipeline, a GitHub Actions run, or a roll-up of every run / check on a commit.
- * `status` uses GitLab's vocabulary: success, failed, canceled, skipped, manual, running, pending.
- */
+// NOTE: `status` uses GitLab's vocabulary, also for GitHub runs.
 export interface Pipeline {
   id: number;
   status: string;
@@ -41,7 +34,6 @@ export interface Pipeline {
   webUrl: string;
   title?: string;
   label?: string;
-  /** Other run ids that make up this roll-up, so their pages map back to the watch. */
   memberIds?: number[];
 }
 
@@ -68,11 +60,9 @@ export interface Approvals {
 export type AutoMergeResult =
   | { kind: 'set' }
   | { kind: 'merged' }
-  /** Not possible yet for a reason that usually clears on its own (mergeability still computing). */
   | { kind: 'pending' }
   | { kind: 'blocked'; reason: string; code: string };
 
-/** Enough of a recent MR / PR to learn which branches someone usually targets. */
 export interface RecentChange {
   projectPath: string;
   targetBranch: string;
@@ -95,7 +85,6 @@ export interface ProviderClient {
 
   changeRequest(project: ProjectId, number: number): Promise<ChangeRequest>;
   searchChangeRequests(query: SearchQuery): Promise<ChangeRequestHit[]>;
-  /** The project's most recent MRs / PRs by anyone, newest first, to learn where work usually lands. */
   recentRepoChanges(project: ProjectId, limit: number): Promise<RecentChange[]>;
   openChangeRequestsBetween(project: ProjectId, source: string, target: string): Promise<ChangeRequest[]>;
   createChangeRequest(project: ProjectId, opts: { source: string; target: string; title: string }): Promise<ChangeRequest>;
@@ -113,6 +102,5 @@ export interface ProviderClient {
   failedJobs(project: ProjectId, pipelineId: number): Promise<string[]>;
 
   openThreads(project: ProjectId, number: number, webUrl: string): Promise<OpenThread[]>;
-  /** `null` when the provider will not say (missing permission or feature). */
   approvals(project: ProjectId, number: number): Promise<Approvals | null>;
 }

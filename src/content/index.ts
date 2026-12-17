@@ -21,7 +21,6 @@ function getNavigationApi(): NavigationApi | null {
 const LOADED_FLAG = '__prTrackerContentLoaded';
 
 function init(provider: ProviderId, providers: Settings['providers']): void {
-  // Pages pick up the provider's colour through a custom property inherited by every shadow root.
   document.documentElement.style.setProperty('--pt-accent', PROVIDER_META[provider].accent);
 
   const layout = new SidebarLayoutTracker();
@@ -68,7 +67,7 @@ function init(provider: ProviderId, providers: Settings['providers']): void {
 
   if (nav) nav.addEventListener('navigatesuccess', handleRouteChange);
   window.addEventListener('popstate', handleRouteChange);
-  // GitHub navigates with Turbo; this fires after each soft navigation.
+  // NOTE: GitHub navigates with Turbo; this fires after each soft navigation.
   document.addEventListener('turbo:load', handleRouteChange);
 
   handleRouteChange();

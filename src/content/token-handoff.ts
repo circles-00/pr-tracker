@@ -37,7 +37,6 @@ const BANNER_TEMPLATE = `
   </div>
 `;
 
-/** GitLab shows the new token in an input; GitHub in a <code> block and a copy button's value. */
 function findNewToken(pattern: RegExp): string | null {
   for (const el of document.querySelectorAll<HTMLElement>('input, clipboard-copy, code, #new-oauth-token')) {
     const candidates = [

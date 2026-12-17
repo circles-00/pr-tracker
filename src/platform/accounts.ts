@@ -4,10 +4,6 @@ import { storage } from './storage';
 
 const LEGACY_KEYS = ['auth', 'me', 'authError'] as const;
 
-/**
- * Moves the single-account keys used before multi-provider support (`auth`, `me`, `authError`)
- * into `accounts.gitlab`. Safe to call repeatedly.
- */
 export async function migrateLegacyStorage(): Promise<void> {
   const raw = (await chrome.storage.local.get([...LEGACY_KEYS, 'accounts'])) as Record<string, unknown>;
   if (LEGACY_KEYS.every((k) => raw[k] === undefined)) return;

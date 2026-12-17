@@ -144,7 +144,6 @@ async function stepOpen(client: ProviderClient, watch: Watch, cfg: RepoConfig): 
     return;
   }
 
-  // Whatever branch it landed on, that branch's CI decides when it is deployed.
   watch.stage = 'on_master';
   watch.masterSha = watch.mergeSha;
 
@@ -232,7 +231,7 @@ async function stepInDevelop(client: ProviderClient, watch: Watch, cfg: RepoConf
       { severity: 'info', action: true },
     );
   } catch (err) {
-    // 409 means another promotion MR / PR was opened concurrently; next tick picks it up.
+    // NOTE: 409 = promotion opened concurrently; next tick picks it up.
     if (isStatus(err, 409)) return;
     throw err;
   }
@@ -391,7 +390,6 @@ async function stepOnMaster(client: ProviderClient, watch: Watch, cfg: RepoConfi
     return;
   }
 
-  // Repos without any CI never report a pipeline; once it has clearly not started, call it shipped.
   const since = Date.parse(watch.mergedAt ?? watch.createdAt);
   if (!pipe && !latestOk && PROVIDER_META[client.provider].finishWithoutCi && Date.now() - since > NO_CI_GRACE_MS) {
     watch.stage = 'done';

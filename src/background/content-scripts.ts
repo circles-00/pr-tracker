@@ -3,7 +3,6 @@ import { storage } from '../platform/storage';
 import { LEGACY_SELF_HOSTED_SCRIPT_ID, PROVIDER_SCRIPT_PREFIX } from '../shared/constants';
 import { originOf, PROVIDERS } from '../shared/providers';
 
-/** gitlab.com is covered by the manifest; every other host is registered once the user grants it. */
 const STATIC_ORIGINS: ReadonlySet<string> = new Set(['https://gitlab.com']);
 
 export async function syncProviderContentScripts(): Promise<void> {

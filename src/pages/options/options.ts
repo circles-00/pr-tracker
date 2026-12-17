@@ -38,7 +38,6 @@ storage.onChanged((changes) => {
   if (changes.repos) scheduleRepos();
 });
 
-/** `options.html#connect-github` (used by the popup) opens that provider's connect panel. */
 function applyHash(): void {
   const provider = location.hash.match(/^#connect-(\w+)$/)?.[1];
   if (isProviderId(provider)) openConnectPanel(provider);

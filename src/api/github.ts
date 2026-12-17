@@ -101,7 +101,6 @@ mutation($id: ID!) {
   }
 }`;
 
-/** States where GitHub will merge right away, so there is nothing to wait for. */
 const DIRECT_MERGE_STATES: ReadonlySet<string> = new Set(['clean', 'unstable', 'has_hooks']);
 
 const BLOCKED_STATES: Record<string, string> = {
@@ -110,7 +109,6 @@ const BLOCKED_STATES: Record<string, string> = {
   draft: 'is a draft',
 };
 
-/** Maps an Actions run or check run onto GitLab's pipeline status vocabulary. */
 export function normalizeRunStatus(status: string | null, conclusion: string | null): string {
   switch (status) {
     case 'completed':
@@ -138,7 +136,6 @@ export function normalizeRunStatus(status: string | null, conclusion: string | n
   }
 }
 
-/** One status for many runs: any failure wins, then anything still going, then manual gates. */
 export function rollUpStatuses(statuses: string[]): string {
   if (!statuses.length) return 'pending';
   if (statuses.includes('failed')) return 'failed';
@@ -169,12 +166,11 @@ function toChangeRequest(pr: GhPull): ChangeRequest {
   };
 }
 
-/** GitHub's search syntax rejects fractional seconds. */
+// NOTE: GitHub search rejects fractional seconds.
 function searchDate(iso: string): string {
   return iso.replace(/\.\d+Z$/, 'Z');
 }
 
-/** Latest run per workflow: re-triggers of the same workflow should not count twice. */
 function latestPerWorkflow(runs: GhRun[]): GhRun[] {
   const byWorkflow = new Map<number, GhRun>();
   for (const run of runs) {
@@ -297,7 +293,7 @@ export class GitHubClient extends ApiClient implements ProviderClient {
       });
       return toChangeRequest(pr);
     } catch (err) {
-      // Same meaning as GitLab's 409: someone opened this PR in the meantime.
+      // NOTE: GitHub returns 422 where GitLab returns 409; normalize it.
       if (isStatus(err, 422) && /already exists/i.test(err.message)) {
         throw new ProviderError(409, err.message, err.body);
       }
@@ -333,7 +329,7 @@ export class GitHubClient extends ApiClient implements ProviderClient {
 
   private async mergeNow(project: ProjectId, cr: ChangeRequest): Promise<AutoMergeResult> {
     try {
-      // A merge commit keeps the source branch's commits reachable, which promotion tracking relies on.
+      // NOTE: must be a merge commit; promotion tracking needs the source commits reachable.
       await this.put(`${this.repo(project)}/pulls/${cr.number}/merge`, { merge_method: 'merge', sha: cr.headSha });
       return { kind: 'merged' };
     } catch (err) {
@@ -407,7 +403,6 @@ export class GitHubClient extends ApiClient implements ProviderClient {
     };
   }
 
-  /** Fallback for repos whose CI reports through checks or statuses instead of Actions. */
   private async commitChecks(project: ProjectId, ref: string, sha: string): Promise<Pipeline | null> {
     const ref_ = encodeURIComponent(sha);
     const [checks, combined] = await Promise.all([
@@ -531,7 +526,7 @@ export class GitHubClient extends ApiClient implements ProviderClient {
       .filter((r) => r.state === 'APPROVED' && r.author)
       .map((r) => r.author!.login);
 
-    // reviewDecision is null when branch protection does not require reviews.
+    // NOTE: reviewDecision is null when branch protection does not require reviews.
     if (pr.reviewDecision === null) {
       return { approvers, required: DEFAULT_REQUIRED_APPROVALS, satisfied: approvers.length >= DEFAULT_REQUIRED_APPROVALS };
     }

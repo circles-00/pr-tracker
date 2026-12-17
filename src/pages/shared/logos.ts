@@ -6,7 +6,6 @@ const GITLAB_MARK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#E2
 
 const MARKS: Record<ProviderId, string> = { gitlab: GITLAB_MARK, github: GITHUB_MARK };
 
-/** A provider mark sized by CSS (`.plogo` defaults to 14px). The SVG is a static constant. */
 export function providerLogo(provider: ProviderId, className = 'plogo'): HTMLSpanElement {
   const span = document.createElement('span');
   span.className = `${className} plogo-${provider}`;

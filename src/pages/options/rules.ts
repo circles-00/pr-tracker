@@ -52,7 +52,6 @@ function providerChips(rule: Rule, accounts: Accounts): { el: HTMLElement; read:
     read: () => {
       const picked = PROVIDERS.filter((p) => inputs.get(p)!.checked);
       if (!picked.length) return null;
-      // Every provider ticked is stored as "all", so providers added later are included too.
       return picked.length === PROVIDERS.length ? [] : picked;
     },
   };

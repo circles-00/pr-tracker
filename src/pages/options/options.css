@@ -97,7 +97,6 @@ td input[type='text'] { width: 100%; min-width: 80px; }
 .section-heading { margin: 0; }
 .update-status:empty { display: none; }
 
-/* Accounts */
 .section-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .provider-grid {
   display: grid;
@@ -308,7 +307,6 @@ details.server summary { cursor: pointer; width: fit-content; }
 .status-line.error { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--bg)); border-color: transparent; }
 .status-line.ok { color: var(--ok); }
 
-/* Rules: provider chips */
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
   display: inline-flex;
@@ -325,7 +323,6 @@ details.server summary { cursor: pointer; width: fit-content; }
 .chip input { margin: 0; }
 .chip-off { opacity: 0.7; }
 
-/* Repositories */
 .repo-cell { display: flex; align-items: center; gap: 6px; max-width: 260px; }
 .stack-tight { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .detect-hint:empty { display: none; }

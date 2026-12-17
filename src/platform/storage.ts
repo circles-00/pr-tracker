@@ -75,7 +75,6 @@ export class ChromeStorage<S extends { [K in keyof S]: unknown }> {
 
 type LegacySettings = Partial<Settings> & { baseUrl?: string; oauthClientId?: string };
 
-/** Fills defaults and lifts the pre-multi-provider `baseUrl` / `oauthClientId` into `providers.gitlab`. */
 export function hydrateSettings(raw: unknown): Settings {
   const { baseUrl, oauthClientId, providers, ...rest } = (raw ?? {}) as LegacySettings;
   const legacyGitLab = {
@@ -128,7 +127,6 @@ export const storage = new ChromeStorage<StorageSchema>(
     settings: hydrateSettings,
     accounts: (raw) => (raw ?? {}) as Accounts,
     lastDiscovery: (raw) => {
-      // Before multi-provider support this was a single GitLab timestamp.
       if (typeof raw === 'string') return { gitlab: raw };
       return (raw ?? {}) as Partial<Record<ProviderId, string>>;
     },

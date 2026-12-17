@@ -2,22 +2,18 @@ export const PROVIDERS = ['gitlab', 'github'] as const;
 
 export type ProviderId = (typeof PROVIDERS)[number];
 
-/** GitLab identifies projects by numeric id, GitHub by `owner/repo`. */
 export type ProjectId = number | string;
 
 export interface ProviderMeta {
   id: ProviderId;
   name: string;
   defaultBaseUrl: string;
-  /** Short name for a change request: MR or PR. */
   cr: 'MR' | 'PR';
   crLong: string;
   refSep: '!' | '#';
-  /** What CI is called in status text. */
   ci: string;
   accent: string;
   keyPrefix: string;
-  /** Finish a watch that reached the deploy branch when no CI ever reports on it. */
   finishWithoutCi: boolean;
   tokenPlaceholder: string;
 }
@@ -55,7 +51,6 @@ export function isProviderId(value: unknown): value is ProviderId {
   return typeof value === 'string' && (PROVIDERS as readonly string[]).includes(value);
 }
 
-/** Records created before multi-provider support have no `provider` field: they are GitLab. */
 export function providerOf(item: { provider?: ProviderId } | null | undefined): ProviderId {
   return item?.provider ?? 'gitlab';
 }
@@ -108,7 +103,6 @@ export function isDefaultHost(provider: ProviderId, baseUrl: string): boolean {
   return originOf(baseUrl) === originOf(PROVIDER_META[provider].defaultBaseUrl);
 }
 
-/** Origins the extension must be allowed to reach to talk to a provider at `baseUrl`. */
 export function requiredOrigins(provider: ProviderId, baseUrl: string): string[] {
   const origin = originOf(baseUrl);
   if (!origin) return [];

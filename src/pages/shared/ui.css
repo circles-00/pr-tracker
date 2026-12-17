@@ -118,13 +118,11 @@ label.check { display: inline-flex; align-items: center; gap: 5px; margin-right:
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 code { font-size: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; word-break: break-all; }
 
-/* Provider marks */
 .plogo { display: inline-flex; flex-shrink: 0; width: 14px; height: 14px; vertical-align: -2px; }
 .plogo svg { width: 100%; height: 100%; display: block; }
 .plogo-md { width: 20px; height: 20px; }
 .plogo-lg { width: 22px; height: 22px; }
 
-/* A button in the provider's own colour; set --brand on it or an ancestor. */
 button.btn-brand {
   background: var(--brand, var(--accent));
   border-color: var(--brand, var(--accent));

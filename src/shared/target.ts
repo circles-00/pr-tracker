@@ -25,7 +25,6 @@ function matchFor(provider: ProviderId, pathname: string): Omit<Target, 'origin'
   return { provider, kind: m[2] === 'pull' ? 'mr' : 'pipeline', projectPath: decodeURIComponent(m[1]), id: Number(m[3]) };
 }
 
-/** The provider whose configured host serves `origin`, falling back to the public hosts. */
 export function providerForOrigin(origin: string, providers?: Settings['providers']): ProviderId | null {
   if (providers) {
     const configured = PROVIDERS.find((p) => originOf(providers[p].baseUrl) === origin);
@@ -37,10 +36,6 @@ export function providerForOrigin(origin: string, providers?: Settings['provider
   return null;
 }
 
-/**
- * Parses an MR / PR / pipeline / Actions run URL. The provider comes from the URL's host when it
- * matches a configured one, otherwise from the shape of the path (`/-/` only exists on GitLab).
- */
 export function parseTarget(url: string, providers?: Settings['providers']): Target | null {
   let parsed: URL;
   try {

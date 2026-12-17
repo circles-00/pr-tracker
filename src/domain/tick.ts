@@ -20,8 +20,6 @@ export async function ensureMe(client: ProviderClient): Promise<Me> {
   const me = await client.me();
   await patchAccount(client.provider, { me, error: null });
 
-  // First connect of a provider no rule covers yet: add one for it. Which branches count is
-  // decided per repository (Settings → Repositories), not here.
   if (!rules.some((r) => ruleAppliesTo(r, client.provider))) {
     const rule = createDefaultRule(`All my ${PROVIDER_META[client.provider].cr}s`);
     rule.providers = [client.provider];
@@ -80,7 +78,6 @@ export async function runPollTick(): Promise<void> {
       await tickProvider(await createClient(provider), watches, finished);
       await setAccountError(provider, null);
     } catch (err) {
-      // Auth failures already recorded the account error; other providers keep going.
       console.warn(`[pr-tracker] ${provider} tick failed`, err);
     }
   }

@@ -82,7 +82,6 @@ function repoItem(cfg: RepoConfig): HTMLElement {
         deployBranch: to,
         promotion: from ? { from, to } : null,
         targetBranches: targets,
-        // A hand edit replaces the suggestion, so its stats would no longer explain the list.
         targetStats: editedTargets ? undefined : cfg.targetStats,
       },
     });

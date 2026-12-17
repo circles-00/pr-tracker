@@ -8,7 +8,6 @@ import type { Me, Watch } from '../shared/types';
 import { getOrDetectRepoConfig, repoAllowsTarget } from './repo-config';
 import { createWatch } from './watch-factory';
 
-/** GitHub search hits carry no branches, so fetch the full change request when a hit needs them. */
 async function hydrate(client: ProviderClient, hit: ChangeRequestHit): Promise<ChangeRequest> {
   if (hit.targetBranch !== undefined && hit.webUrl && hit.title !== undefined && hit.headSha !== undefined) {
     return hit as ChangeRequest;
@@ -43,7 +42,6 @@ export async function discoverMrs(client: ProviderClient, me: Me, watches: Recor
       try {
         const queries = [client.searchChangeRequests({ author, createdAfter: rule.createdAt, updatedAfter: since })];
 
-        // First sync for this provider: also pick up MRs / PRs that were already open.
         if (!lastDiscovery) {
           const openSince = new Date(Date.now() - STALE_AFTER_MS).toISOString();
           queries.push(client.searchChangeRequests({ author, openOnly: true, updatedAfter: openSince }));
@@ -51,7 +49,6 @@ export async function discoverMrs(client: ProviderClient, me: Me, watches: Recor
 
         hits = (await Promise.all(queries)).flat();
       } catch (err) {
-        // An author name from another provider may not exist here; keep going with the rest.
         console.warn(`[pr-tracker] ${provider} search for ${author} failed`, err);
         continue;
       }
@@ -74,7 +71,6 @@ export async function discoverMrs(client: ProviderClient, me: Me, watches: Recor
 
         if (!ruleMatches(rule, cr, cr.projectPath)) continue;
 
-        // Each repo decides which target branches matter (Settings → Repositories).
         const repo = await getOrDetectRepoConfig(client, cr.projectId, cr.projectPath).catch(() => null);
         if (repo && !repoAllowsTarget(repo, cr.targetBranch)) continue;
 

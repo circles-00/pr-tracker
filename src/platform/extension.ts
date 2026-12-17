@@ -92,7 +92,7 @@ export class ExtensionApi {
     return chrome.permissions.contains({ origins: [`${origin}/*`] });
   }
 
-  /** Must be the first await inside a click handler: Chrome only prompts during a user gesture. */
+  // NOTE: must be the first await in a click handler; Chrome only prompts during a user gesture.
   requestOriginPermissions(origins: string[]): Promise<boolean> {
     if (!origins.length) return Promise.resolve(true);
     return chrome.permissions.request({ origins: origins.map((o) => `${o}/*`) });

@@ -23,7 +23,6 @@ interface DeviceState extends DeviceFlowStart {
   expiresAt: number;
 }
 
-/** UI state lives outside the DOM so storage-driven re-renders never lose what the user typed. */
 const ui = {
   container: null as HTMLElement | null,
   open: null as ProviderId | null,
@@ -88,10 +87,7 @@ function closePanel(): void {
   rerender();
 }
 
-/**
- * Runs a connect step from a click. `fn` starts synchronously so that its first await (the host
- * permission prompt) still counts as part of the user's gesture.
- */
+// NOTE: fn must start synchronously so its first await (permission prompt) stays in the user gesture.
 function act(fn: () => Promise<void>): void {
   if (ui.busy) return;
   ui.busy = true;
@@ -110,7 +106,6 @@ function act(fn: () => Promise<void>): void {
     });
 }
 
-/** Asks for host access (first await!), then saves the server URL and client id. */
 async function prepare(provider: ProviderId, settings: Settings): Promise<string> {
   const baseUrl = parseHttpsBaseUrl(provider, ui.baseUrl[provider] ?? settings.providers[provider].baseUrl);
   const origins = requiredOrigins(provider, baseUrl).filter((o) => !STATIC_HOSTS.has(o));
@@ -641,7 +636,6 @@ export async function renderAccounts(container: HTMLElement): Promise<void> {
   const { settings, accounts } = await storage.getMany(['settings', 'accounts']);
   const connectedCount = PROVIDERS.filter((p) => accounts[p]).length;
 
-  // A provider that just got connected elsewhere (e.g. the in-page token banner) closes its panel.
   if (ui.open && accounts[ui.open] && !accounts[ui.open]?.error) {
     ui.open = null;
     ui.device = null;
