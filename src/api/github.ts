@@ -94,14 +94,6 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
-// REST search hits carry no base branch; GraphQL search returns it in one call.
-const RECENT_PRS_QUERY = `
-query($q: String!, $first: Int!) {
-  search(query: $q, type: ISSUE, first: $first) {
-    nodes { ... on PullRequest { baseRefName createdAt repository { nameWithOwner } } }
-  }
-}`;
-
 const ENABLE_AUTO_MERGE = `
 mutation($id: ID!) {
   enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: MERGE }) {
@@ -272,16 +264,14 @@ export class GitHubClient extends ApiClient implements ProviderClient {
     });
   }
 
-  async recentChangeRequests(author: string, limit: number): Promise<RecentChange[]> {
-    const data = await this.graphql<{
-      search: { nodes: ({ baseRefName?: string; createdAt?: string; repository?: { nameWithOwner: string } } | null)[] };
-    }>(RECENT_PRS_QUERY, { q: `is:pr author:${author} sort:created-desc`, first: Math.min(limit, 100) });
-
-    return data.search.nodes.flatMap((n) =>
-      n?.baseRefName && n.repository
-        ? [{ projectPath: n.repository.nameWithOwner, targetBranch: n.baseRefName, createdAt: n.createdAt ?? '' }]
-        : [],
-    );
+  async recentRepoChanges(project: ProjectId, limit: number): Promise<RecentChange[]> {
+    const pulls = await this.get<(GhPull & { created_at: string })[]>(`${this.repo(project)}/pulls`, {
+      state: 'all',
+      sort: 'created',
+      direction: 'desc',
+      per_page: limit,
+    });
+    return pulls.map((pr) => ({ projectPath: pr.base.repo.full_name, targetBranch: pr.base.ref, createdAt: pr.created_at }));
   }
 
   async openChangeRequestsBetween(project: ProjectId, source: string, target: string): Promise<ChangeRequest[]> {

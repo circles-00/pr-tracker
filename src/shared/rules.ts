@@ -28,14 +28,14 @@ export function ruleMatches(rule: Rule, cr: { targetBranch: string }, path: stri
   return targets.length === 0 || targets.includes(cr.targetBranch);
 }
 
-export function createDefaultRule(name = 'All my MRs & PRs', targetBranches: string[] = []): Rule {
+export function createDefaultRule(name = 'All my MRs & PRs'): Rule {
   return {
     id: crypto.randomUUID(),
     name,
     enabled: true,
     authors: ['me'],
     repos: ['*'],
-    targetBranches,
+    targetBranches: [],
     notify: { ...DEFAULT_NOTIFY },
     autoPromote: 'off',
     createdAt: new Date().toISOString(),

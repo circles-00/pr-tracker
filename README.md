@@ -16,13 +16,17 @@ PR Tracker follows each MR through every stage in the background and notifies yo
 | :---: | :---: |
 | ![Popup with GitLab and GitHub watches](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/popup.png) | ![History across providers](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/popup-history.png) |
 
-| Accounts & rules | Connect GitHub with a token |
+| Accounts & rules | Per-repository target branches & promotion |
 | :---: | :---: |
-| ![Settings: accounts and rules](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/options.png) | ![Connect GitHub panel](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/connect.png) |
+| ![Settings: accounts and rules](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/options.png) | ![Repositories with detected target branches](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/repositories.png) |
 
-| Connect GitHub with a device code | In-page buttons (GitLab, then GitHub) |
+| Connect GitHub with a token | Connect GitHub with a device code |
 | :---: | :---: |
-| ![GitHub device-code sign-in](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/connect-github-device.png) | ![Watch MR button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-mr-button.png) ![Watch pipeline button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-pipeline-button.png) <br><br> ![Watch PR button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-pr-button-github.png) ![Watch run button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-run-button-github.png) |
+| ![Connect GitHub panel](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/connect.png) | ![GitHub device-code sign-in](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/connect-github-device.png) |
+
+| In-page buttons on GitLab | In-page buttons on GitHub |
+| :---: | :---: |
+| ![Watch MR button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-mr-button.png) ![Watch pipeline button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-pipeline-button.png) | ![Watch PR button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-pr-button-github.png) ![Watch run button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-run-button-github.png) |
 
 ## Features
 
@@ -30,8 +34,9 @@ PR Tracker follows each MR through every stage in the background and notifies yo
 - **End-to-end MR / PR tracking:** Follows each MR / PR through `open` -> `<target branch>` -> `deployed`, where the target branch's pipeline or checks decide when it's deployed. Repos with promotion enabled go through `open` -> `develop` -> `promotion MR` -> `master/main` -> `deployed`.
 - **Optional auto-promotion:** Configure per rule or per MR to either just watch (`off`), prompt you with a "Promote now" button (`ask`), or automatically open the `develop -> master` MR and enable auto-merge (`on`). Source branches are never deleted.
 - **Standalone pipeline tracking:** Watch any individual GitLab pipeline or GitHub Actions run and get notified when it passes, fails (with failed job names), is canceled, or waits on a manual job.
-- **Rules:** Automatically pick up new MRs and PRs by provider, author (`me` or specific usernames), repository glob patterns, and target branches. Target branches are detected from where your recent MRs / PRs go (no assumed `master`); click **↻ Refresh** on a rule to re-detect them.
+- **Rules:** Automatically pick up new MRs and PRs by provider, author (`me` or specific usernames), repository glob patterns, and target branches. Rules can also list target branches, but usually you don't need to: each repository has its own.
 - **Notifications:** Desktop notifications, customizable in-page toasts on GitLab and GitHub tabs (configurable corner in Settings), and an unread notification feed in the popup.
+- **Per-repository target branches:** Each repository detects the branches its MRs / PRs usually go to (no assumed `master`), and only MRs / PRs into those branches are picked up automatically. Edit them in Settings → Repositories, press **↻ Detect** on one repo, or **↻ Refresh all**.
 - **Per-repo promotion:** Turn on `develop -> master/main` promotion for individual repositories in Settings.
 - **Local storage:** Active watches and settings live in `chrome.storage.local`; completed history and seen records are stored in IndexedDB.
 

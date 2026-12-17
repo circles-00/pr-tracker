@@ -125,6 +125,10 @@ const baseFetch = async (url: string, init: FetchInit = {}): Promise<Response> =
   if (path === `/projects/${PID}/merge_requests/1`) return ok(mrJson(1, state.feature));
   if (path === `/projects/${PID}/merge_requests/1/discussions`) return ok(state.discussions);
   if (path === `/projects/${PID}/merge_requests/1/approvals`) return ok(state.approvals);
+  if (path === `/projects/${PID}/merge_requests` && method === 'GET' && u.searchParams.get('state') === 'all') {
+    const develop = [5, 6, 7].map((iid) => mrJson(iid, { target_branch: 'develop' }));
+    return ok([mrJson(1, state.feature), ...develop, mrJson(8, { target_branch: 'release' })]);
+  }
   if (path === `/projects/${PID}/merge_requests` && method === 'GET') {
     return ok(state.promo && state.promo.state === 'opened' ? [mrJson(state.promo.iid, state.promo)] : []);
   }
@@ -214,7 +218,7 @@ const githubFetch = async (u: URL, init: FetchInit): Promise<Response> => {
     return ok({
       items: [
         {
-          number: 5,
+          number: gh.pr.number,
           title: gh.pr.title,
           state: gh.pr.state,
           html_url: gh.pr.html_url,
@@ -227,7 +231,10 @@ const githubFetch = async (u: URL, init: FetchInit): Promise<Response> => {
   if (path === '/repos/acme/web') {
     return ok({ id: 77, full_name: 'acme/web', default_branch: 'main', html_url: 'https://github.com/acme/web' });
   }
-  if (path === '/repos/acme/web/pulls/5') return ok(gh.pr);
+  if (/^\/repos\/acme\/web\/pulls\/\d+$/.test(path)) return ok(gh.pr);
+  if (path === '/repos/acme/web/pulls' && u.searchParams.get('state') === 'all') {
+    return ok([{ ...gh.pr, created_at: '2025-01-02T00:00:00Z' }, { ...gh.pr, number: 4, created_at: '2025-01-01T00:00:00Z' }]);
+  }
   if (path === '/repos/acme/web/pulls/5/merge' && method === 'PUT') {
     gh.pr = { ...gh.pr, state: 'closed', merged_at: '2025-01-02T00:00:00Z', merge_commit_sha: 'gm1' };
     return ok({ merged: true, sha: 'gm1' });
@@ -260,14 +267,6 @@ const githubFetch = async (u: URL, init: FetchInit): Promise<Response> => {
   if (compare) return ok({ status: compare[1] === compare[2] ? 'identical' : 'ahead' });
   if (path === '/graphql') {
     const body = JSON.parse(init.body!) as { query: string };
-    if (body.query.includes('search(')) {
-      const nodes = [
-        { baseRefName: 'main', createdAt: '2025-01-03T00:00:00Z', repository: { nameWithOwner: 'acme/web' } },
-        { baseRefName: 'main', createdAt: '2025-01-02T00:00:00Z', repository: { nameWithOwner: 'acme/web' } },
-        { baseRefName: 'release', createdAt: '2025-01-01T00:00:00Z', repository: { nameWithOwner: 'acme/api' } },
-      ];
-      return ok({ data: { search: { nodes } } });
-    }
     if (body.query.includes('enablePullRequestAutoMerge')) {
       if (gh.autoMergeError) return ok({ errors: [{ message: gh.autoMergeError }] });
       gh.pr = { ...gh.pr, auto_merge: { enabled_by: { login: 'nikgh' } } };
@@ -323,8 +322,12 @@ test('feature → develop → auto promotion → master pipeline → deployed', 
   assert.deepEqual((await store.get('accounts')).gitlab?.auth, { kind: 'pat', token: 't' }, 'migrated to accounts.gitlab');
   assert.equal((await store.get('accounts')).gitlab?.me?.username, 'nik');
   const [glRule] = await store.get('rules');
-  assert.deepEqual(glRule.targetBranches, ['develop'], 'default rule targets the branch recent MRs go to');
   assert.deepEqual(glRule.providers, ['gitlab']);
+  assert.deepEqual(glRule.targetBranches, [], 'rules do not guess branches');
+  const repo = (await store.get('repos'))[PID];
+  assert.deepEqual(repo.targetBranches, ['develop'], 'existing repo config gets its target branches detected');
+  assert.equal(repo.targetStats?.sample, 5);
+  assert.deepEqual(repo.promotion, { from: 'develop', to: 'master' }, 'detection keeps the promotion setting');
   assert.equal((await firstWatch()).stage, 'open', 'picks up open MR from the last 7 days on first sign-in');
   await store.update('watches', (all) => {
     for (const w of Object.values(all)) w.autoPromote = 'on';
@@ -612,7 +615,7 @@ test('GitHub: a PR is discovered, reports failing checks, threads and approval, 
   assert.equal((await store.get('repos'))['gh:acme/web']?.deployBranch, 'main');
   const ghRule = (await store.get('rules')).find((r) => r.providers?.includes('github'));
   assert.equal(ghRule?.name, 'All my PRs', 'GitHub gets its own rule instead of inheriting GitLab branches');
-  assert.deepEqual(ghRule?.targetBranches, ['main', 'release'], 'covers 80% of recent PRs, most used first');
+  assert.deepEqual((await store.get('repos'))['gh:acme/web']?.targetBranches, ['main'], 'new repo detects its own targets');
 
   gh.runs.push({ id: 501, workflow_id: 1, name: 'CI', status: 'completed', conclusion: 'failure', head_sha: 'h1', head_branch: 'feat-search', event: 'pull_request' });
   gh.threads = [
@@ -772,4 +775,32 @@ test('target branch detection ranks by use, breaks ties by recency, and suggests
   assert.equal(stats.sample, 10);
 
   assert.deepEqual(rankTargetBranches([]).suggested, [], 'no history means any branch');
+});
+
+test('discovery skips MRs / PRs into branches the repo does not target, until the targets are edited', async () => {
+  const { repoAllowsTarget } = await import('../src/domain/repo-config');
+  const cfg = { projectId: 1, path: 'g/x', deployBranch: 'main', promotion: null };
+  assert.equal(repoAllowsTarget({ ...cfg, targetBranches: ['dev'] }, 'dev'), true);
+  assert.equal(repoAllowsTarget({ ...cfg, targetBranches: ['dev'] }, 'main'), false);
+  assert.equal(repoAllowsTarget({ ...cfg, targetBranches: [] }, 'main'), true, 'empty means any');
+  assert.equal(repoAllowsTarget(cfg, 'main'), true, 'not detected yet means any');
+
+  await store.update('repos', (all) => {
+    all['gh:acme/web'] = { ...all['gh:acme/web'], targetBranches: ['release'] };
+  });
+  gh.pr = { ...gh.pr, number: 9, state: 'open', merged_at: null, html_url: 'https://github.com/acme/web/pull/9' };
+  await store.update('lastDiscovery', (all) => {
+    delete all.github;
+  });
+  await runPollTick();
+  assert.equal((await store.get('watches'))['gh:acme/web!9'], undefined, 'PR into main skipped for a release-only repo');
+
+  await store.update('repos', (all) => {
+    all['gh:acme/web'] = { ...all['gh:acme/web'], targetBranches: ['main', 'release'] };
+  });
+  await store.update('lastDiscovery', (all) => {
+    delete all.github;
+  });
+  await runPollTick();
+  assert.ok((await store.get('watches'))['gh:acme/web!9'], 'picked up once main is a target of that repo');
 });

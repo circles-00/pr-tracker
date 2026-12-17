@@ -36,6 +36,10 @@ export interface RepoConfig {
   path: string;
   deployBranch: string;
   promotion: { from: string; to: string } | null;
+  /** Branches whose MRs / PRs rules pick up in this repo; empty means any. Missing means not detected yet. */
+  targetBranches?: string[];
+  /** The last detection, shown next to the branches so the suggestion is explainable. */
+  targetStats?: TargetBranchStats & { detectedAt: string };
 }
 
 export type Stage =

@@ -95,8 +95,8 @@ export interface ProviderClient {
 
   changeRequest(project: ProjectId, number: number): Promise<ChangeRequest>;
   searchChangeRequests(query: SearchQuery): Promise<ChangeRequestHit[]>;
-  /** The author's most recent MRs / PRs across all projects, newest first. */
-  recentChangeRequests(author: string, limit: number): Promise<RecentChange[]>;
+  /** The project's most recent MRs / PRs by anyone, newest first, to learn where work usually lands. */
+  recentRepoChanges(project: ProjectId, limit: number): Promise<RecentChange[]>;
   openChangeRequestsBetween(project: ProjectId, source: string, target: string): Promise<ChangeRequest[]>;
   createChangeRequest(project: ProjectId, opts: { source: string; target: string; title: string }): Promise<ChangeRequest>;
   enableAutoMerge(project: ProjectId, cr: ChangeRequest): Promise<AutoMergeResult>;

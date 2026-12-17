@@ -9,7 +9,6 @@ import type {
   RepoConfig,
   Rule,
   Settings,
-  TargetBranchStats,
   Watch,
   WatchPatch,
 } from './types';
@@ -37,7 +36,7 @@ export interface MessageMap {
   updateSettings: { req: { patch: Partial<Omit<Settings, 'providers'>> }; res: Settings };
   updateProviderSettings: { req: { provider: ProviderId; patch: Partial<ProviderSettings> }; res: Settings };
   syncContentScripts: { req: Record<never, never>; res: void };
-  detectTargetBranches: { req: { providers?: ProviderId[] }; res: TargetBranchStats };
+  refreshRepoTargets: { req: { key: string }; res: RepoConfig };
   saveRule: { req: { rule: Rule }; res: Rule[] };
   deleteRule: { req: { id: string }; res: Rule[] };
   saveRepo: { req: { repo: RepoConfig }; res: Record<string, RepoConfig> };

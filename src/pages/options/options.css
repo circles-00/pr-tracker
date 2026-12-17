@@ -329,3 +329,16 @@ details.server summary { cursor: pointer; width: fit-content; }
 .repo-cell { display: flex; align-items: center; gap: 6px; max-width: 260px; }
 .stack-tight { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .detect-hint:empty { display: none; }
+.repo-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.repo-fields { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+@media (max-width: 640px) { .repo-fields { grid-template-columns: 1fr; } }
+.repo-actions { gap: 4px; }
+.spinning-label { opacity: 0.7; }

@@ -1,4 +1,5 @@
 import type { ProviderClient, RecentChange } from '../api/provider';
+import type { ProjectId } from '../shared/providers';
 import type { TargetBranchStats } from '../shared/types';
 
 const SAMPLE_SIZE = 50;
@@ -30,18 +31,7 @@ export function rankTargetBranches(changes: RecentChange[]): TargetBranchStats {
   return { sample: changes.length, ranked: ranked.map(({ branch, count }) => ({ branch, count })), suggested };
 }
 
-/** Looks at the author's recent MRs / PRs on every given provider and ranks their target branches. */
-export async function detectTargetBranches(
-  sources: { client: ProviderClient; username: string }[],
-): Promise<TargetBranchStats> {
-  const results = await Promise.all(
-    sources.map(({ client, username }) =>
-      client.recentChangeRequests(username, SAMPLE_SIZE).catch((err: unknown) => {
-        console.warn(`[pr-tracker] could not read recent ${client.provider} changes`, err);
-        return [];
-      }),
-    ),
-  );
-
-  return rankTargetBranches(results.flat());
+/** Ranks the target branches of a project's recent MRs / PRs. */
+export async function detectRepoTargets(client: ProviderClient, project: ProjectId): Promise<TargetBranchStats> {
+  return rankTargetBranches(await client.recentRepoChanges(project, SAMPLE_SIZE));
 }

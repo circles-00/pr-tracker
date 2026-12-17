@@ -5,6 +5,7 @@ import { STALE_AFTER_MS } from '../shared/constants';
 import { crKey } from '../shared/providers';
 import { ruleAppliesTo, ruleMatches, ruleMatchesRepo } from '../shared/rules';
 import type { Me, Watch } from '../shared/types';
+import { getOrDetectRepoConfig, repoAllowsTarget } from './repo-config';
 import { createWatch } from './watch-factory';
 
 /** GitHub search hits carry no branches, so fetch the full change request when a hit needs them. */
@@ -72,6 +73,10 @@ export async function discoverMrs(client: ProviderClient, me: Me, watches: Recor
         }
 
         if (!ruleMatches(rule, cr, cr.projectPath)) continue;
+
+        // Each repo decides which target branches matter (Settings → Repositories).
+        const repo = await getOrDetectRepoConfig(client, cr.projectId, cr.projectPath).catch(() => null);
+        if (repo && !repoAllowsTarget(repo, cr.targetBranch)) continue;
 
         watches[key] = createWatch(provider, cr, {
           ruleId: rule.id,

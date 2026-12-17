@@ -2,7 +2,7 @@ import { auth } from '../api/auth';
 import { createClient } from '../api/clients';
 import { watchMr } from '../domain/mr-machine';
 import { watchPipeline } from '../domain/pipelines';
-import { detectTargetBranches } from '../domain/target-branches';
+import { refreshRepoTargets } from '../domain/repo-config';
 import { ensureMe, runPollTick } from '../domain/tick';
 import { connectedProviders, getAccount } from '../platform/accounts';
 import { historyDb } from '../platform/history-db';
@@ -249,18 +249,15 @@ export function createMessageHandlers(): MessageHandlers {
 
     syncContentScripts: () => syncProviderContentScripts(),
 
-    detectTargetBranches: async ({ providers }) => {
-      const accounts = await storage.get('accounts');
-      const wanted = connectedProviders(accounts).filter((p) => !providers?.length || providers.includes(p));
+    refreshRepoTargets: async ({ key }) => {
+      const repo = (await storage.get('repos'))[key];
+      if (!repo) throw new Error('That repository is no longer in the list.');
 
-      const sources = await Promise.all(
-        wanted.map(async (provider) => {
-          const client = await createClient(provider);
-          return { client, username: (await ensureMe(client)).username };
-        }),
-      );
+      const provider = providerOf(repo);
+      if (!(await getAccount(provider))) throw new Error(`Connect ${PROVIDER_META[provider].name} to detect branches.`);
 
-      return detectTargetBranches(sources);
+      const client = await createClient(provider);
+      return stateLock.run(() => refreshRepoTargets(client, repo));
     },
 
     saveRule: ({ rule }) =>

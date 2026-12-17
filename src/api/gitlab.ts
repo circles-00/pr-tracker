@@ -112,10 +112,9 @@ export class GitLabClient extends ApiClient implements ProviderClient {
     return mrs.map(toChangeRequest);
   }
 
-  async recentChangeRequests(author: string, limit: number): Promise<RecentChange[]> {
-    const mrs = await this.get<GitLabMergeRequest[]>('/merge_requests', {
-      scope: 'all',
-      author_username: author,
+  async recentRepoChanges(project: ProjectId, limit: number): Promise<RecentChange[]> {
+    const mrs = await this.get<GitLabMergeRequest[]>(`/projects/${this.pid(project)}/merge_requests`, {
+      state: 'all',
       order_by: 'created_at',
       sort: 'desc',
       per_page: limit,

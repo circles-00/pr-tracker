@@ -9,7 +9,6 @@ import { PROVIDER_META, providerOf } from '../shared/providers';
 import { createDefaultRule, ruleAppliesTo } from '../shared/rules';
 import type { Me, Watch } from '../shared/types';
 import { discoverMrs } from './discovery';
-import { detectTargetBranches } from './target-branches';
 import { advanceWatch } from './mr-machine';
 import { tickPipelines } from './pipelines';
 
@@ -21,11 +20,10 @@ export async function ensureMe(client: ProviderClient): Promise<Me> {
   const me = await client.me();
   await patchAccount(client.provider, { me, error: null });
 
-  // First connect of a provider no rule covers yet: add one for it, starting from the branches
-  // this person actually merges into there rather than an assumed master.
+  // First connect of a provider no rule covers yet: add one for it. Which branches count is
+  // decided per repository (Settings → Repositories), not here.
   if (!rules.some((r) => ruleAppliesTo(r, client.provider))) {
-    const { suggested } = await detectTargetBranches([{ client, username: me.username }]);
-    const rule = createDefaultRule(`All my ${PROVIDER_META[client.provider].cr}s`, suggested);
+    const rule = createDefaultRule(`All my ${PROVIDER_META[client.provider].cr}s`);
     rule.providers = [client.provider];
     await storage.update('rules', (all) => [...all, rule]);
   }
