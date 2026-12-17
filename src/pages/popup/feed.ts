@@ -3,6 +3,7 @@ import { bus } from '../../platform/messaging';
 import { severityToTone, timeAgo } from '../../shared/format';
 import type { FeedItem } from '../../shared/types';
 import { h } from '../shared/dom';
+import { providerLogo } from '../shared/logos';
 
 export function feedSection(feed: FeedItem[]): HTMLElement | null {
   const unread = feed.filter((item) => !item.read);
@@ -29,6 +30,7 @@ export function feedSection(feed: FeedItem[]): HTMLElement | null {
         h(
           'div',
           { class: 'row' },
+          item.provider && providerLogo(item.provider),
           h('strong', { class: 'grow' }, item.title),
           h('span', { class: 'small muted' }, timeAgo(item.at)),
           h('button', { type: 'button', class: 'ghost small', title: 'Dismiss', onclick: () => markRead([item.id]) }, '✕'),

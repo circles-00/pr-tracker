@@ -1,45 +1,51 @@
-import { AuthMissingError, type GitLabClient } from '../api/gitlab';
+import { AuthMissingError } from '../api/http';
+import type { ProviderClient } from '../api/provider';
 import { bumpHistoryRevision, historyDb } from '../platform/history-db';
 import { notifications } from '../platform/notifications';
 import { storage } from '../platform/storage';
 import { FINISHED_PIPELINE_STATUSES } from '../shared/constants';
+import { pipelineKey, providerOf } from '../shared/providers';
 import type { AddResult, PipelineWatch } from '../shared/types';
 
-const DONE_TEXT: Record<string, string> = {
-  success: '✅ Pipeline already passed',
-  failed: '❌ Pipeline already failed',
-  canceled: 'Pipeline was already canceled',
-  skipped: 'Pipeline was already skipped',
-};
+function doneText(noun: string, status: string): string {
+  switch (status) {
+    case 'success':
+      return `✅ ${noun} already passed`;
+    case 'failed':
+      return `❌ ${noun} already failed`;
+    default:
+      return `${noun} was already ${status}`;
+  }
+}
 
-export async function watchPipeline(
-  gl: GitLabClient,
-  projectPath: string,
-  pipelineId: number,
-): Promise<AddResult> {
-  const project = await gl.project(projectPath);
-  const key = `${project.id}#${pipelineId}`;
+export async function watchPipeline(client: ProviderClient, projectPath: string, pipelineId: number): Promise<AddResult> {
+  const provider = client.provider;
+  const noun = provider === 'github' ? 'Run' : 'Pipeline';
+  const project = await client.project(projectPath);
+  const key = pipelineKey(provider, project.id, pipelineId);
   const all = await storage.get('pipelineWatches');
 
   if (all[key]) {
     all[key].muted = false;
     await storage.set('pipelineWatches', all);
-    return { key, finished: false, message: `Already watching, pipeline is ${all[key].status}.` };
+    return { key, finished: false, message: `Already watching, ${noun.toLowerCase()} is ${all[key].status}.` };
   }
 
-  const pipeline = await gl.pipeline(project.id, pipelineId);
-  const commit = await gl.commit(project.id, pipeline.sha).catch(() => null);
+  const pipeline = await client.pipeline(project.id, pipelineId);
+  const title = pipeline.title ?? (await client.commitTitle(project.id, pipeline.sha).catch(() => null));
   const timestamp = new Date().toISOString();
 
   const watch: PipelineWatch = {
     key,
+    provider,
     projectId: project.id,
-    projectPath: project.path_with_namespace,
+    projectPath: project.path,
     pipelineId,
+    label: pipeline.label,
     ref: pipeline.ref,
     sha: pipeline.sha,
-    title: commit?.title ?? pipeline.ref,
-    webUrl: pipeline.web_url,
+    title: title ?? pipeline.ref,
+    webUrl: pipeline.webUrl,
     status: pipeline.status,
     muted: false,
     sent: pipeline.status === 'manual' || FINISHED_PIPELINE_STATUSES.has(pipeline.status) ? [pipeline.status] : [],
@@ -52,8 +58,7 @@ export async function watchPipeline(
 
   if (FINISHED_PIPELINE_STATUSES.has(pipeline.status)) {
     if (pipeline.status === 'failed') {
-      const jobs = await gl.failedJobs(project.id, pipelineId).catch(() => []);
-      watch.failedJobs = jobs.map((j) => j.name);
+      watch.failedJobs = await client.failedJobs(project.id, pipelineId).catch(() => []);
     }
 
     watch.finishedAt = timestamp;
@@ -61,7 +66,7 @@ export async function watchPipeline(
     await bumpHistoryRevision();
 
     const jobs = watch.failedJobs?.length ? ` (${watch.failedJobs.join(', ')})` : '';
-    return { key, finished: true, message: `${DONE_TEXT[pipeline.status]}${jobs}, added to history.` };
+    return { key, finished: true, message: `${doneText(noun, pipeline.status)}${jobs}, added to history.` };
   }
 
   all[key] = watch;
@@ -72,51 +77,53 @@ export async function watchPipeline(
     finished: false,
     message:
       pipeline.status === 'manual'
-        ? 'Watching. The pipeline is waiting on a manual job.'
-        : `Watching. Pipeline is ${pipeline.status}.`,
+        ? `Watching. The ${noun.toLowerCase()} is waiting on a manual step.`
+        : `Watching. ${noun} is ${pipeline.status}.`,
   };
 }
 
-async function advancePipeline(gl: GitLabClient, watch: PipelineWatch): Promise<void> {
-  const pipeline = await gl.pipeline(watch.projectId, watch.pipelineId);
+async function advancePipeline(client: ProviderClient, watch: PipelineWatch): Promise<void> {
+  const noun = client.provider === 'github' ? 'Run' : 'Pipeline';
+  const pipeline = await client.pipeline(watch.projectId, watch.pipelineId);
   watch.status = pipeline.status;
 
   if (pipeline.status === 'success') {
-    await notifications.notifyPipeline(watch, 'success', '✅ Pipeline passed', watch.title, 'success');
+    await notifications.notifyPipeline(watch, 'success', `✅ ${noun} passed`, watch.title, 'success');
     return;
   }
 
   if (pipeline.status === 'failed') {
-    const jobs = await gl.failedJobs(watch.projectId, watch.pipelineId).catch(() => []);
-    watch.failedJobs = jobs.map((j) => j.name);
+    watch.failedJobs = await client.failedJobs(watch.projectId, watch.pipelineId).catch(() => []);
 
     await notifications.notifyPipeline(
       watch,
       'failed',
-      '❌ Pipeline failed',
-      jobs.length ? `Failed: ${watch.failedJobs.join(', ')}` : watch.title,
+      `❌ ${noun} failed`,
+      watch.failedJobs.length ? `Failed: ${watch.failedJobs.join(', ')}` : watch.title,
       'error',
     );
     return;
   }
 
   if (pipeline.status === 'canceled' || pipeline.status === 'skipped') {
-    await notifications.notifyPipeline(watch, pipeline.status, `⚪ Pipeline ${pipeline.status}`, watch.title, 'warning');
+    await notifications.notifyPipeline(watch, pipeline.status, `⚪ ${noun} ${pipeline.status}`, watch.title, 'warning');
     return;
   }
 
   if (pipeline.status === 'manual') {
-    await notifications.notifyPipeline(watch, 'manual', '⏸ Pipeline waiting', 'Waiting on a manual job.', 'warning');
+    await notifications.notifyPipeline(watch, 'manual', `⏸ ${noun} waiting`, 'Waiting on a manual step.', 'warning');
   }
 }
 
-export async function tickPipelines(gl: GitLabClient): Promise<void> {
+export async function tickPipelines(client: ProviderClient): Promise<void> {
   const all = await storage.get('pipelineWatches');
   const finished: PipelineWatch[] = [];
 
   for (const watch of Object.values(all)) {
+    if (providerOf(watch) !== client.provider) continue;
+
     try {
-      await advancePipeline(gl, watch);
+      await advancePipeline(client, watch);
       watch.updatedAt = new Date().toISOString();
     } catch (err) {
       console.warn(`[pr-tracker] pipeline ${watch.key} failed`, err);

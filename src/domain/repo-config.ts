@@ -1,24 +1,27 @@
-import type { GitLabClient } from '../api/gitlab';
+import type { ProviderClient } from '../api/provider';
 import { storage } from '../platform/storage';
+import { projectKey, type ProjectId } from '../shared/providers';
 import type { RepoConfig } from '../shared/types';
 
 export async function getOrDetectRepoConfig(
-  gl: GitLabClient,
-  projectId: number,
+  client: ProviderClient,
+  projectId: ProjectId,
   path: string,
 ): Promise<RepoConfig> {
+  const key = projectKey(client.provider, projectId);
   const repos = await storage.get('repos');
-  if (repos[projectId]) return repos[projectId];
+  if (repos[key]) return repos[key];
 
-  const project = await gl.project(projectId);
+  const project = await client.project(projectId);
   const [hasDevelop, hasMaster, hasMain] = await Promise.all([
-    gl.branchExists(projectId, 'develop'),
-    gl.branchExists(projectId, 'master'),
-    gl.branchExists(projectId, 'main'),
+    client.branchExists(projectId, 'develop'),
+    client.branchExists(projectId, 'master'),
+    client.branchExists(projectId, 'main'),
   ]);
 
-  const deployBranch = hasMaster ? 'master' : hasMain ? 'main' : project.default_branch;
+  const deployBranch = hasMaster ? 'master' : hasMain ? 'main' : project.defaultBranch;
   const config: RepoConfig = {
+    provider: client.provider,
     projectId,
     path,
     deployBranch,
@@ -26,7 +29,7 @@ export async function getOrDetectRepoConfig(
   };
 
   await storage.update('repos', (all) => {
-    all[projectId] = config;
+    all[key] = config;
   });
 
   return config;

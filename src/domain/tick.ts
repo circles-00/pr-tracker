@@ -1,26 +1,24 @@
-import { AuthMissingError, GitLabClient } from '../api/gitlab';
+import { createClient } from '../api/clients';
+import { AuthMissingError } from '../api/http';
+import type { ProviderClient } from '../api/provider';
+import { connectedProviders, migrateLegacyStorage, patchAccount, setAccountError } from '../platform/accounts';
 import { bumpHistoryRevision, historyDb } from '../platform/history-db';
 import { storage } from '../platform/storage';
 import { FINISHED_STAGES } from '../shared/constants';
+import { providerOf } from '../shared/providers';
 import { createDefaultRule } from '../shared/rules';
 import type { Me, Watch } from '../shared/types';
 import { discoverMrs } from './discovery';
 import { advanceWatch } from './mr-machine';
 import { tickPipelines } from './pipelines';
 
-export async function ensureMe(gl: GitLabClient): Promise<Me> {
-  const { me: cached, rules } = await storage.getMany(['me', 'rules']);
+export async function ensureMe(client: ProviderClient): Promise<Me> {
+  const { accounts, rules } = await storage.getMany(['accounts', 'rules']);
+  const cached = accounts[client.provider]?.me;
   if (cached) return cached;
 
-  const user = await gl.me();
-  const me: Me = {
-    id: user.id,
-    username: user.username,
-    name: user.name,
-    avatarUrl: user.avatar_url,
-  };
-
-  await storage.set('me', me);
+  const me = await client.me();
+  await patchAccount(client.provider, { me, error: null });
 
   if (!rules.length) {
     await storage.set('rules', [createDefaultRule()]);
@@ -29,39 +27,30 @@ export async function ensureMe(gl: GitLabClient): Promise<Me> {
   return me;
 }
 
-export async function runPollTick(): Promise<void> {
-  const { settings, auth } = await storage.getMany(['settings', 'auth']);
-  if (settings.paused || !auth) return;
-
-  const gl = await GitLabClient.create();
-  const me = await ensureMe(gl);
-  const watches = await storage.get('watches');
+async function tickProvider(client: ProviderClient, watches: Record<string, Watch>, finished: Watch[]): Promise<void> {
+  const me = await ensureMe(client);
 
   try {
-    await discoverMrs(gl, me, watches);
+    await discoverMrs(client, me, watches);
   } catch (err) {
-    console.warn('[pr-tracker] discovery failed', err);
+    console.warn(`[pr-tracker] ${client.provider} discovery failed`, err);
   }
 
   try {
-    await tickPipelines(gl);
+    await tickPipelines(client);
   } catch (err) {
-    console.warn('[pr-tracker] pipeline watches failed', err);
+    console.warn(`[pr-tracker] ${client.provider} pipeline watches failed`, err);
   }
-
-  const finished: Watch[] = [];
-  let authFailed = false;
 
   for (const watch of Object.values(watches)) {
+    if (providerOf(watch) !== client.provider) continue;
+
     try {
-      await advanceWatch(gl, watch);
+      await advanceWatch(client, watch);
       watch.updatedAt = new Date().toISOString();
     } catch (err) {
       console.warn(`[pr-tracker] ${watch.key} failed`, err);
-      if (err instanceof AuthMissingError) {
-        authFailed = true;
-        break;
-      }
+      if (err instanceof AuthMissingError) throw err;
     }
 
     if (FINISHED_STAGES.has(watch.stage)) {
@@ -70,15 +59,32 @@ export async function runPollTick(): Promise<void> {
       delete watches[watch.key];
     }
   }
+}
+
+export async function runPollTick(): Promise<void> {
+  await migrateLegacyStorage();
+
+  const { settings, accounts } = await storage.getMany(['settings', 'accounts']);
+  const providers = connectedProviders(accounts);
+  if (settings.paused || !providers.length) return;
+
+  const watches = await storage.get('watches');
+  const finished: Watch[] = [];
+
+  for (const provider of providers) {
+    try {
+      await tickProvider(await createClient(provider), watches, finished);
+      await setAccountError(provider, null);
+    } catch (err) {
+      // Auth failures already recorded the account error; other providers keep going.
+      console.warn(`[pr-tracker] ${provider} tick failed`, err);
+    }
+  }
 
   await storage.set('watches', watches);
 
   if (finished.length) {
     await historyDb.table('mrHistory').putMany(finished);
     await bumpHistoryRevision();
-  }
-
-  if (!authFailed) {
-    await storage.set('authError', null);
   }
 }

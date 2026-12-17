@@ -1,228 +1,265 @@
 import { storage } from '../platform/storage';
-import type { GitLabApprovals, GitLabDiscussion, GitLabMergeRequest, GitLabPipeline, GitLabProject } from '../shared/types';
-import { auth } from './auth';
+import { DEFAULT_REQUIRED_APPROVALS } from '../shared/constants';
+import type { ProjectId } from '../shared/providers';
+import { projectPathOf } from '../shared/target';
+import type {
+  GitLabApprovals,
+  GitLabDiscussion,
+  GitLabMergeRequest,
+  GitLabPipeline,
+  GitLabProject,
+  Me,
+} from '../shared/types';
+import { ApiClient, isStatus, ProviderError, type Query } from './http';
+import type {
+  Approvals,
+  AutoMergeResult,
+  ChangeRequest,
+  ChangeRequestHit,
+  OpenThread,
+  Pipeline,
+  Project,
+  ProviderClient,
+  SearchQuery,
+} from './provider';
 
-export class GitLabError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-    public readonly body?: unknown,
-  ) {
-    super(message);
-    this.name = 'GitLabError';
-  }
+const TRANSIENT_MERGE_STATUSES: ReadonlySet<string> = new Set([
+  'checking',
+  'unchecked',
+  'preparing',
+  'approvals_syncing',
+  'ci_must_pass',
+  'ci_still_running',
+  'mergeable',
+]);
+
+const BLOCKED_REASONS: Record<string, string> = {
+  not_approved: 'needs approval',
+  requested_changes: 'changes requested',
+  conflict: 'has merge conflicts',
+  need_rebase: 'needs a rebase',
+  draft_status: 'is a draft',
+  discussions_not_resolved: 'has unresolved threads',
+  blocked_status: 'is blocked by another MR',
+  external_status_checks: 'external status checks failing',
+  jira_association_missing: 'missing Jira issue',
+  not_open: 'is not open',
+};
+
+function toPipeline(p: GitLabPipeline): Pipeline {
+  return { id: p.id, status: p.status, ref: p.ref, sha: p.sha, webUrl: p.web_url };
 }
 
-export class AuthMissingError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'AuthMissingError';
-  }
+export function toChangeRequest(mr: GitLabMergeRequest): ChangeRequest {
+  return {
+    projectId: mr.project_id,
+    projectPath: projectPathOf(mr),
+    number: mr.iid,
+    title: mr.title,
+    state: mr.state === 'merged' ? 'merged' : mr.state === 'closed' ? 'closed' : 'open',
+    sourceBranch: mr.source_branch,
+    targetBranch: mr.target_branch,
+    webUrl: mr.web_url,
+    headSha: mr.sha,
+    mergeSha: mr.merge_commit_sha ?? mr.squash_commit_sha ?? null,
+    draft: Boolean(mr.draft),
+    autoMergeEnabled: Boolean(mr.merge_when_pipeline_succeeds),
+    author: mr.author.username,
+    mergeStatus: mr.detailed_merge_status,
+    headPipeline: mr.head_pipeline ? toPipeline(mr.head_pipeline) : null,
+  };
 }
 
-type QueryValue = string | number | boolean | readonly string[] | undefined;
-type Query = Record<string, QueryValue>;
-
-function tryParseJson(text: string): unknown {
-  if (!text) return null;
-
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return null;
+export class GitLabClient extends ApiClient implements ProviderClient {
+  constructor(baseUrl: string) {
+    super('gitlab', `${baseUrl.replace(/\/+$/, '')}/api/v4`);
   }
-}
-
-function extractErrorMessage(data: unknown, fallbackText: string): string {
-  if (data && typeof data === 'object') {
-    const record = data as Record<string, unknown>;
-    if (typeof record.message === 'string') return record.message;
-    if (record.message !== undefined) return JSON.stringify(record.message);
-    if (typeof record.error === 'string') return record.error;
-  }
-
-  return fallbackText.slice(0, 200) || 'Unknown error';
-}
-
-export class GitLabClient {
-  private readonly cache = new Map<string, Promise<unknown>>();
-
-  constructor(private readonly baseUrl: string) {}
 
   static async create(): Promise<GitLabClient> {
     const settings = await storage.get('settings');
-    return new GitLabClient(settings.baseUrl.replace(/\/+$/, ''));
+    return new GitLabClient(settings.providers.gitlab.baseUrl);
   }
 
-  private url(path: string, query?: Query): string {
-    const u = new URL(`${this.baseUrl}/api/v4${path}`);
-
-    for (const [k, v] of Object.entries(query ?? {})) {
-      if (v === undefined) continue;
-      if (Array.isArray(v)) {
-        for (const item of v) u.searchParams.append(k, item);
-      } else {
-        u.searchParams.set(k, String(v));
-      }
-    }
-
-    return u.toString();
+  private pid(project: ProjectId): string {
+    return encodeURIComponent(project);
   }
 
-  private async request<T>(method: string, path: string, query?: Query, body?: unknown): Promise<T> {
-    const url = this.url(path, query);
-
-    const send = async (forceRefresh: boolean): Promise<{ res: Response; canRefresh: boolean }> => {
-      const creds = await auth.getHeaders(forceRefresh);
-      if (!creds) throw new AuthMissingError('Not signed in');
-
-      const res = await fetch(url, {
-        method,
-        headers: { ...creds.headers, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-        body: body ? JSON.stringify(body) : undefined,
-      });
-
-      return { res, canRefresh: creds.canRefresh };
-    };
-
-    let { res, canRefresh } = await send(false);
-
-    if (res.status === 401 && canRefresh) {
-      ({ res } = await send(true));
-    }
-
-    if (res.status === 401) {
-      await storage.set('authError', 'GitLab rejected the credentials. Sign in again.');
-      throw new AuthMissingError('Unauthorized');
-    }
-
-    const text = await res.text();
-    const data = tryParseJson(text);
-
-    if (!res.ok) {
-      throw new GitLabError(res.status, `${method} ${path} → ${res.status}: ${extractErrorMessage(data, text)}`, data);
-    }
-
-    return data as T;
+  async me(): Promise<Me> {
+    const user = await this.get<{ id: number; username: string; name: string; avatar_url: string }>('/user');
+    return { id: user.id, username: user.username, name: user.name, avatarUrl: user.avatar_url };
   }
 
-  clearCache(): void {
-    this.cache.clear();
+  async project(idOrPath: ProjectId): Promise<Project> {
+    const p = await this.get<GitLabProject>(`/projects/${this.pid(idOrPath)}`);
+    return { id: p.id, path: p.path_with_namespace, defaultBranch: p.default_branch, webUrl: p.web_url };
   }
 
-  get<T>(path: string, query?: Query): Promise<T> {
-    const key = this.url(path, query);
-
-    if (!this.cache.has(key)) {
-      const promise = this.request<T>('GET', path, query);
-      promise.catch(() => this.cache.delete(key));
-      this.cache.set(key, promise);
-    }
-
-    return this.cache.get(key) as Promise<T>;
+  async changeRequest(project: ProjectId, iid: number): Promise<ChangeRequest> {
+    return toChangeRequest(await this.get<GitLabMergeRequest>(`/projects/${this.pid(project)}/merge_requests/${iid}`));
   }
 
-  post<T>(path: string, body: unknown): Promise<T> {
-    return this.request<T>('POST', path, undefined, body);
-  }
-
-  put<T>(path: string, body: unknown): Promise<T> {
-    return this.request<T>('PUT', path, undefined, body);
-  }
-
-  me() {
-    return this.get<{ id: number; username: string; name: string; avatar_url: string }>('/user');
-  }
-
-  project(idOrPath: number | string) {
-    return this.get<GitLabProject>(`/projects/${encodeURIComponent(idOrPath)}`);
-  }
-
-  mr(projectId: number, iid: number) {
-    return this.get<GitLabMergeRequest>(`/projects/${projectId}/merge_requests/${iid}`);
-  }
-
-  mrDiscussions(projectId: number, iid: number) {
-    return this.get<GitLabDiscussion[]>(`/projects/${projectId}/merge_requests/${iid}/discussions`, {
+  async searchChangeRequests(q: SearchQuery): Promise<ChangeRequestHit[]> {
+    const query: Query = {
+      scope: 'all',
       per_page: 100,
-    });
+      author_username: q.author,
+      created_after: q.createdAfter,
+      updated_after: q.updatedAfter,
+      state: q.openOnly ? 'opened' : undefined,
+    };
+    const mrs = await this.get<GitLabMergeRequest[]>('/merge_requests', query);
+    return mrs.map(toChangeRequest);
   }
 
-  mrApprovals(projectId: number, iid: number) {
-    return this.get<GitLabApprovals>(`/projects/${projectId}/merge_requests/${iid}/approvals`);
-  }
-
-  searchMrs(query: Query) {
-    return this.get<GitLabMergeRequest[]>('/merge_requests', { scope: 'all', per_page: 100, ...query });
-  }
-
-  openMrsBetween(projectId: number, source: string, target: string) {
-    return this.get<GitLabMergeRequest[]>(`/projects/${projectId}/merge_requests`, {
+  async openChangeRequestsBetween(project: ProjectId, source: string, target: string): Promise<ChangeRequest[]> {
+    const mrs = await this.get<GitLabMergeRequest[]>(`/projects/${this.pid(project)}/merge_requests`, {
       state: 'opened',
       source_branch: source,
       target_branch: target,
     });
+    return mrs.map(toChangeRequest);
   }
 
-  createMr(projectId: number, body: Record<string, unknown>) {
-    return this.post<GitLabMergeRequest>(`/projects/${projectId}/merge_requests`, body);
-  }
-
-  setAutoMerge(projectId: number, iid: number, sha: string) {
-    return this.put<GitLabMergeRequest>(`/projects/${projectId}/merge_requests/${iid}/merge`, {
-      auto_merge: true,
-      merge_when_pipeline_succeeds: true,
-      should_remove_source_branch: false,
-      sha,
+  async createChangeRequest(
+    project: ProjectId,
+    opts: { source: string; target: string; title: string },
+  ): Promise<ChangeRequest> {
+    const mr = await this.post<GitLabMergeRequest>(`/projects/${this.pid(project)}/merge_requests`, {
+      source_branch: opts.source,
+      target_branch: opts.target,
+      title: opts.title,
+      remove_source_branch: false,
     });
+    return toChangeRequest(mr);
   }
 
-  branch(projectId: number, name: string) {
-    return this.get<{ name: string; commit: { id: string } }>(
-      `/projects/${projectId}/repository/branches/${encodeURIComponent(name)}`,
+  async enableAutoMerge(project: ProjectId, cr: ChangeRequest): Promise<AutoMergeResult> {
+    try {
+      const res = await this.put<GitLabMergeRequest>(`/projects/${this.pid(project)}/merge_requests/${cr.number}/merge`, {
+        auto_merge: true,
+        merge_when_pipeline_succeeds: true,
+        should_remove_source_branch: false,
+        sha: cr.headSha,
+      });
+
+      if (res.state === 'merged') return { kind: 'merged' };
+      return res.merge_when_pipeline_succeeds ? { kind: 'set' } : { kind: 'pending' };
+    } catch (err) {
+      if (!isStatus(err, 401, 403, 405, 406, 409, 422)) throw err;
+
+      const status = cr.mergeStatus ?? 'unknown';
+      if (err.status !== 403 && TRANSIENT_MERGE_STATUSES.has(status)) return { kind: 'pending' };
+
+      return {
+        kind: 'blocked',
+        reason: err.status === 403 ? 'you lack permission to merge' : (BLOCKED_REASONS[status] ?? status),
+        code: `${status}-${err.status}`,
+      };
+    }
+  }
+
+  async branchHead(project: ProjectId, name: string): Promise<string> {
+    const branch = await this.get<{ name: string; commit: { id: string } }>(
+      `/projects/${this.pid(project)}/repository/branches/${encodeURIComponent(name)}`,
     );
+    return branch.commit.id;
   }
 
-  branchExists(projectId: number, name: string): Promise<boolean> {
-    return this.branch(projectId, name).then(
+  branchExists(project: ProjectId, name: string): Promise<boolean> {
+    return this.branchHead(project, name).then(
       () => true,
       (err: unknown) => {
-        if (err instanceof GitLabError && err.status === 404) return false;
+        if (isStatus(err, 404)) return false;
         throw err;
       },
     );
   }
 
-  async isAncestor(projectId: number, ancestor: string, descendant: string): Promise<boolean> {
+  async isAncestor(project: ProjectId, ancestor: string, descendant: string): Promise<boolean> {
     if (ancestor === descendant) return true;
 
     try {
-      const res = await this.get<{ id: string }>(`/projects/${projectId}/repository/merge_base`, {
+      const res = await this.get<{ id: string }>(`/projects/${this.pid(project)}/repository/merge_base`, {
         'refs[]': [ancestor, descendant],
       });
       return res.id === ancestor;
     } catch (err) {
-      if (err instanceof GitLabError && (err.status === 404 || err.status === 400)) return false;
+      if (isStatus(err, 404, 400)) return false;
       throw err;
     }
   }
 
-  pipelines(projectId: number, query: Query) {
-    return this.get<GitLabPipeline[]>(`/projects/${projectId}/pipelines`, { per_page: 20, ...query });
+  async commitTitle(project: ProjectId, sha: string): Promise<string | null> {
+    const commit = await this.get<{ title: string }>(
+      `/projects/${this.pid(project)}/repository/commits/${encodeURIComponent(sha)}`,
+    );
+    return commit.title ?? null;
   }
 
-  pipeline(projectId: number, pipelineId: number) {
-    return this.get<GitLabPipeline>(`/projects/${projectId}/pipelines/${pipelineId}`);
+  async headPipeline(_project: ProjectId, cr: ChangeRequest): Promise<Pipeline | null> {
+    return cr.headPipeline ?? null;
   }
 
-  failedJobs(projectId: number, pipelineId: number) {
-    return this.get<{ name: string; stage: string }[]>(`/projects/${projectId}/pipelines/${pipelineId}/jobs`, {
-      'scope[]': 'failed',
-      per_page: 100,
-    });
+  private pipelines(project: ProjectId, query: Query): Promise<GitLabPipeline[]> {
+    return this.get<GitLabPipeline[]>(`/projects/${this.pid(project)}/pipelines`, { per_page: 20, ...query });
   }
 
-  commit(projectId: number, sha: string) {
-    return this.get<{ title: string }>(`/projects/${projectId}/repository/commits/${encodeURIComponent(sha)}`);
+  async pipelineForCommit(project: ProjectId, ref: string, sha: string): Promise<Pipeline | null> {
+    const [pipe] = await this.pipelines(project, { ref, sha });
+    return pipe ? toPipeline(pipe) : null;
+  }
+
+  async latestSuccessfulPipeline(project: ProjectId, ref: string): Promise<Pipeline | null> {
+    const [pipe] = await this.pipelines(project, { ref, status: 'success', per_page: 1 });
+    return pipe ? toPipeline(pipe) : null;
+  }
+
+  async pipeline(project: ProjectId, id: number): Promise<Pipeline> {
+    return toPipeline(await this.get<GitLabPipeline>(`/projects/${this.pid(project)}/pipelines/${id}`));
+  }
+
+  async failedJobs(project: ProjectId, pipelineId: number): Promise<string[]> {
+    const jobs = await this.get<{ name: string; stage: string }[]>(
+      `/projects/${this.pid(project)}/pipelines/${pipelineId}/jobs`,
+      { 'scope[]': 'failed', per_page: 100 },
+    );
+    return jobs.map((j) => j.name);
+  }
+
+  async openThreads(project: ProjectId, iid: number, webUrl: string): Promise<OpenThread[]> {
+    const discussions = await this.get<GitLabDiscussion[]>(
+      `/projects/${this.pid(project)}/merge_requests/${iid}/discussions`,
+      { per_page: 100 },
+    );
+
+    const threads: OpenThread[] = [];
+    for (const discussion of discussions) {
+      if (discussion.individual_note) continue;
+
+      const note = discussion.notes.find((n) => !n.system && n.resolvable && !n.resolved);
+      if (!note) continue;
+
+      threads.push({ id: discussion.id, author: note.author.username, body: note.body, url: `${webUrl}#note_${note.id}` });
+    }
+
+    return threads;
+  }
+
+  async approvals(project: ProjectId, iid: number): Promise<Approvals | null> {
+    let data: GitLabApprovals;
+    try {
+      data = await this.get<GitLabApprovals>(`/projects/${this.pid(project)}/merge_requests/${iid}/approvals`);
+    } catch (err) {
+      if (isStatus(err, 403, 404)) return null;
+      throw err;
+    }
+
+    const approvers = data.approved_by.map((entry) => entry.user.username);
+    const required = data.approvals_required > 0 ? data.approvals_required : DEFAULT_REQUIRED_APPROVALS;
+    const satisfied =
+      data.approvals_required > 0 ? data.approved && approvers.length >= required : approvers.length >= required;
+
+    return { approvers, required, satisfied };
   }
 }
+

@@ -1,7 +1,9 @@
 import { bus } from '../../platform/messaging';
 import { stageText, type Tone } from '../../shared/format';
+import { crRef, PROVIDER_META, pipelineLabel, providerOf, shortCrRef } from '../../shared/providers';
 import type { AutoPromote, PipelineWatch, RepoConfig, Stage, Watch } from '../../shared/types';
 import { h } from '../shared/dom';
+import { providerLogo } from '../shared/logos';
 
 const STEPS_PROMO = ['Open', 'develop', 'Promotion', 'master', 'Staging'];
 const STEPS_DIRECT = ['Open', 'master', 'Staging'];
@@ -57,7 +59,14 @@ function progressBar(watch: Watch, repo?: RepoConfig): HTMLElement {
   return h('div', {}, h('div', { class: 'steps' }, bars), h('div', { class: 'step-labels' }, stepLabels));
 }
 
-export function watchCard(watch: Watch, repo?: RepoConfig): HTMLElement {
+export function pipelineHeading(watch: PipelineWatch): string {
+  const provider = providerOf(watch);
+  if (provider === 'gitlab') return `Pipeline #${watch.pipelineId}`;
+  return watch.label ? `${watch.label.replace(/ run$/, '')} · run #${watch.pipelineId}` : `Run #${watch.pipelineId}`;
+}
+
+export function watchCard(watch: Watch, repo: RepoConfig | undefined, showProvider: boolean): HTMLElement {
+  const provider = providerOf(watch);
   const status = stageText(watch, repo);
   const promotable = repo
     ? Boolean(repo.promotion && watch.targetBranch === repo.promotion.from)
@@ -85,11 +94,13 @@ export function watchCard(watch: Watch, repo?: RepoConfig): HTMLElement {
 
   const links: (HTMLElement | string)[] = [];
   if (watch.promotion) {
-    links.push(h('a', { href: watch.promotion.webUrl, target: '_blank' }, `promotion !${watch.promotion.iid}`));
+    links.push(
+      h('a', { href: watch.promotion.webUrl, target: '_blank' }, `promotion ${shortCrRef(provider, watch.promotion.iid)}`),
+    );
   }
 
   if (watch.pipeline) {
-    links.push(h('a', { href: watch.pipeline.webUrl, target: '_blank' }, `pipeline #${watch.pipeline.id}`));
+    links.push(h('a', { href: watch.pipeline.webUrl, target: '_blank' }, pipelineLabel(provider, watch.pipeline)));
   }
 
   const hasFooter = links.length > 0 || isPromotionMr || canPromote || promotable;
@@ -125,7 +136,12 @@ export function watchCard(watch: Watch, repo?: RepoConfig): HTMLElement {
     h(
       'div',
       { class: 'row small muted' },
-      h('span', { class: 'grow truncate' }, `${watch.projectPath}!${watch.iid}`),
+      showProvider && providerLogo(provider),
+      h(
+        'span',
+        { class: 'grow truncate', title: `${PROVIDER_META[provider].name} ${PROVIDER_META[provider].crLong}` },
+        crRef(provider, watch.projectPath, watch.iid),
+      ),
       h('span', { class: `pill ${status.tone}` }, status.text),
     ),
     progressBar(watch, repo),
@@ -150,14 +166,14 @@ export function watchCard(watch: Watch, repo?: RepoConfig): HTMLElement {
   );
 }
 
-export function pipelineCard(watch: PipelineWatch): HTMLElement {
+export function pipelineCard(watch: PipelineWatch, showProvider: boolean): HTMLElement {
   return h(
     'div',
     { class: 'card' },
     h(
       'div',
       { class: 'row card-head' },
-      h('a', { class: 'grow truncate', href: watch.webUrl, target: '_blank', title: watch.title }, h('strong', {}, `Pipeline #${watch.pipelineId}`)),
+      h('a', { class: 'grow truncate', href: watch.webUrl, target: '_blank', title: watch.title }, h('strong', {}, pipelineHeading(watch))),
       h(
         'button',
         {
@@ -182,6 +198,7 @@ export function pipelineCard(watch: PipelineWatch): HTMLElement {
     h(
       'div',
       { class: 'row small muted' },
+      showProvider && providerLogo(providerOf(watch)),
       h('span', { class: 'grow truncate' }, `${watch.projectPath} · ${watch.ref} · ${watch.title}`),
       h('span', { class: `pill ${PIPELINE_TONES[watch.status] ?? ''}` }, watch.status),
     ),

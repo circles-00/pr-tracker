@@ -1,5 +1,8 @@
 import { extension } from '../platform/extension';
 import { storage } from '../platform/storage';
+import { PROVIDER_META, type ProviderId } from '../shared/providers';
+import { providerForOrigin } from '../shared/target';
+import type { Settings } from '../shared/types';
 import { SidebarLayoutTracker } from './sidebar-layout';
 import { ToastStackController } from './toast-stack';
 import { TokenHandoffController } from './token-handoff';
@@ -15,10 +18,15 @@ function getNavigationApi(): NavigationApi | null {
   return nav && typeof nav.addEventListener === 'function' ? nav : null;
 }
 
-function init(): void {
+const LOADED_FLAG = '__prTrackerContentLoaded';
+
+function init(provider: ProviderId, providers: Settings['providers']): void {
+  // Pages pick up the provider's colour through a custom property inherited by every shadow root.
+  document.documentElement.style.setProperty('--pt-accent', PROVIDER_META[provider].accent);
+
   const layout = new SidebarLayoutTracker();
-  const watchButton = new WatchButtonController(layout);
-  const tokenHandoff = new TokenHandoffController();
+  const watchButton = new WatchButtonController(layout, provider, providers);
+  const tokenHandoff = new TokenHandoffController(provider);
   const toastStack = new ToastStackController(layout);
   const nav = getNavigationApi();
 
@@ -28,6 +36,7 @@ function init(): void {
     unsubscribeStorage();
     if (nav) nav.removeEventListener('navigatesuccess', handleRouteChange);
     window.removeEventListener('popstate', handleRouteChange);
+    document.removeEventListener('turbo:load', handleRouteChange);
     watchButton.destroy();
     tokenHandoff.destroy();
     toastStack.destroy();
@@ -59,8 +68,20 @@ function init(): void {
 
   if (nav) nav.addEventListener('navigatesuccess', handleRouteChange);
   window.addEventListener('popstate', handleRouteChange);
+  // GitHub navigates with Turbo; this fires after each soft navigation.
+  document.addEventListener('turbo:load', handleRouteChange);
 
   handleRouteChange();
 }
 
-init();
+async function boot(): Promise<void> {
+  const flags = window as unknown as Record<string, boolean>;
+  if (flags[LOADED_FLAG]) return;
+  flags[LOADED_FLAG] = true;
+
+  const { providers } = await storage.get('settings');
+  const provider = providerForOrigin(location.origin, providers);
+  if (provider) init(provider, providers);
+}
+
+void boot();

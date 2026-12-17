@@ -1,3 +1,5 @@
+import type { ProviderId } from '../shared/providers';
+
 export interface PendingNotification {
   url: string;
   promoteKey?: string;
@@ -21,17 +23,18 @@ export class SessionStore {
     await chrome.storage.session.remove(`${PENDING_PREFIX}${id}`);
   }
 
-  async setExpectTokenUntil(timestampMs: number): Promise<void> {
-    await chrome.storage.session.set({ [EXPECT_TOKEN_KEY]: timestampMs });
+  async setExpectTokenUntil(provider: ProviderId, timestampMs: number): Promise<void> {
+    await chrome.storage.session.set({ [`${EXPECT_TOKEN_KEY}:${provider}`]: timestampMs });
   }
 
-  async getExpectTokenUntil(): Promise<number | null> {
-    const res = await chrome.storage.session.get(EXPECT_TOKEN_KEY);
-    return typeof res[EXPECT_TOKEN_KEY] === 'number' ? res[EXPECT_TOKEN_KEY] : null;
+  async getExpectTokenUntil(provider: ProviderId): Promise<number | null> {
+    const key = `${EXPECT_TOKEN_KEY}:${provider}`;
+    const res = await chrome.storage.session.get(key);
+    return typeof res[key] === 'number' ? res[key] : null;
   }
 
-  async clearExpectToken(): Promise<void> {
-    await chrome.storage.session.remove(EXPECT_TOKEN_KEY);
+  async clearExpectToken(provider: ProviderId): Promise<void> {
+    await chrome.storage.session.remove(`${EXPECT_TOKEN_KEY}:${provider}`);
   }
 }
 

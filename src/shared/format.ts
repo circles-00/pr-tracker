@@ -1,3 +1,4 @@
+import { PROVIDER_META, providerOf, shortCrRef, type ProviderId } from './providers';
 import type { NotifySeverity, RepoConfig, Stage, Watch } from './types';
 
 export type Tone = '' | 'ok' | 'warn' | 'bad';
@@ -15,7 +16,8 @@ export function severityToTone(severity: NotifySeverity): Tone {
   }
 }
 
-export function stageLabel(stage: Stage, repo?: RepoConfig): string {
+export function stageLabel(stage: Stage, repo?: RepoConfig, provider: ProviderId = 'gitlab'): string {
+  const { cr, ci } = PROVIDER_META[provider];
   const promoFrom = repo?.promotion?.from ?? 'develop';
   const deployBranch = repo?.deployBranch ?? 'master';
 
@@ -25,9 +27,9 @@ export function stageLabel(stage: Stage, repo?: RepoConfig): string {
     case 'in_develop':
       return `in ${promoFrom}`;
     case 'promotion_open':
-      return 'promotion MR open';
+      return `promotion ${cr} open`;
     case 'on_master':
-      return `${deployBranch} pipeline`;
+      return `${deployBranch} ${ci}`;
     case 'done':
       return 'on staging';
     case 'closed':
@@ -38,6 +40,7 @@ export function stageLabel(stage: Stage, repo?: RepoConfig): string {
 }
 
 export function stageText(watch: Watch, repo?: RepoConfig): { text: string; tone: Tone } {
+  const { cr, ci } = PROVIDER_META[providerOf(watch)];
   const promoFrom = repo?.promotion?.from ?? 'develop';
   const deployBranch = repo?.deployBranch ?? 'master';
 
@@ -62,18 +65,18 @@ export function stageText(watch: Watch, repo?: RepoConfig): { text: string; tone
       }
 
       return {
-        text: watch.promotion?.autoMergeSet ? 'Promotion MR · auto-merge on' : 'Promotion MR open',
+        text: watch.promotion?.autoMergeSet ? `Promotion ${cr} · auto-merge on` : `Promotion ${cr} open`,
         tone: '',
       };
 
     case 'on_master': {
       const status = watch.pipeline?.status;
       if (status === 'failed' || status === 'canceled') {
-        return { text: `${deployBranch} pipeline ${status}`, tone: 'bad' };
+        return { text: `${deployBranch} ${ci} ${status}`, tone: 'bad' };
       }
 
       return {
-        text: status ? `On ${deployBranch} · pipeline ${status}` : `On ${deployBranch} · waiting for pipeline`,
+        text: status ? `On ${deployBranch} · ${ci} ${status}` : `On ${deployBranch} · waiting for ${ci}`,
         tone: 'ok',
       };
     }
@@ -88,6 +91,8 @@ export function stageText(watch: Watch, repo?: RepoConfig): { text: string; tone
 }
 
 export function describeWatch(watch: Watch, repo?: RepoConfig): string {
+  const provider = providerOf(watch);
+  const { cr, ci } = PROVIDER_META[provider];
   const promoFrom = repo?.promotion?.from ?? 'develop';
   const promoTo = repo?.promotion?.to ?? repo?.deployBranch ?? 'master';
   const deployBranch = repo?.deployBranch ?? 'master';
@@ -108,17 +113,17 @@ export function describeWatch(watch: Watch, repo?: RepoConfig): string {
       return `Already merged into ${promoFrom}. Watching for promotion.`;
 
     case 'promotion_open':
-      return `Already merged into ${promoFrom}, in promotion MR !${watch.promotion?.iid}. Watching.`;
+      return `Already merged into ${promoFrom}, in promotion ${cr} ${shortCrRef(provider, watch.promotion?.iid ?? 0)}. Watching.`;
 
     case 'on_master':
       return watch.pipeline
-        ? `Already in ${deployBranch}, pipeline #${watch.pipeline.id} ${watch.pipeline.status}. Watching.`
-        : `Already in ${deployBranch}. Waiting for the pipeline.`;
+        ? `Already in ${deployBranch}, ${watch.pipeline.label ?? `${ci} #${watch.pipeline.id}`} ${watch.pipeline.status}. Watching.`
+        : `Already in ${deployBranch}. Waiting for the ${ci}.`;
 
     case 'done':
       return '✅ Already on staging, added to history.';
     case 'closed':
-      return 'This MR is closed, added to history.';
+      return `This ${cr} is closed, added to history.`;
     case 'stale':
       return 'Merged over a week ago without reaching staging, added to history.';
   }

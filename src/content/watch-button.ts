@@ -1,8 +1,9 @@
 import { bus } from '../platform/messaging';
 import { storage, type LocalStorageChanges } from '../platform/storage';
 import { stageLabel } from '../shared/format';
+import { projectKey, providerOf, shortCrRef, type ProviderId } from '../shared/providers';
 import { parseTarget, type Target } from '../shared/target';
-import type { PipelineWatch, RepoConfig, Watch } from '../shared/types';
+import type { PipelineWatch, RepoConfig, Settings, Watch } from '../shared/types';
 import type { SidebarLayoutTracker } from './sidebar-layout';
 import { COLOR_ACCENT, COLOR_SURFACE, FONT_STACK, Z_INDEX_BASE } from './styles';
 
@@ -68,7 +69,11 @@ export class WatchButtonController {
   private target: Target | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly layout: SidebarLayoutTracker) {
+  constructor(
+    private readonly layout: SidebarLayoutTracker,
+    private readonly provider: ProviderId,
+    private providers: Settings['providers'],
+  ) {
     this.host = document.createElement('div');
     this.host.id = 'gitlab-reminders-root';
 
@@ -94,7 +99,8 @@ export class WatchButtonController {
   }
 
   onRouteChange(): void {
-    this.target = parseTarget(location.href);
+    const parsed = parseTarget(location.href, this.providers);
+    this.target = parsed?.provider === this.provider ? parsed : null;
 
     if (this.target && !this.host.isConnected) {
       document.body.appendChild(this.host);
@@ -108,6 +114,10 @@ export class WatchButtonController {
   }
 
   onStorageChanged(changes: LocalStorageChanges): void {
+    if (changes.settings?.newValue?.providers) {
+      this.providers = changes.settings.newValue.providers;
+    }
+
     if (changes.uiCollapsed) {
       this.collapsed = changes.uiCollapsed.newValue === true;
       this.render();
@@ -140,7 +150,7 @@ export class WatchButtonController {
         storage.get('repos'),
       ]);
       this.current = watch;
-      this.repoConfig = watch ? repos[watch.projectId] : undefined;
+      this.repoConfig = watch ? repos[projectKey(providerOf(watch), watch.projectId)] : undefined;
     } catch {
       this.current = null;
       this.repoConfig = undefined;
@@ -151,14 +161,14 @@ export class WatchButtonController {
 
   private async handleMainClick(): Promise<void> {
     if (this.current?.finishedAt) {
-      const label = 'stage' in this.current ? stageLabel(this.current.stage, this.repoConfig) : this.current.status;
+      const label = 'stage' in this.current ? stageLabel(this.current.stage, this.repoConfig, this.provider) : this.current.status;
       this.showToast(`Already watched (${label}).`);
       return;
     }
 
     if (this.current && 'stage' in this.current && this.target?.kind === 'pipeline') {
       this.showToast(
-        `Already watched as part of ${this.current.projectPath.split('/').pop()}!${this.current.iid} “${this.current.title}”.`,
+        `Already watched as part of ${this.current.projectPath.split('/').pop()}${shortCrRef(this.provider, this.current.iid)} “${this.current.title}”.`,
       );
       return;
     }
@@ -196,18 +206,20 @@ export class WatchButtonController {
     if (this.current && viaMr) {
       const watch = this.current as Watch;
       const prefix = historical ? '✓ Already watched' : '🔔 Watching';
-      this.mainBtn.textContent = `${prefix} · part of !${watch.iid}`;
-      this.mainBtn.title = `Tracked as part of ${watch.projectPath}!${watch.iid} “${watch.title}” (${stageLabel(watch.stage, this.repoConfig)})`;
+      const ref = shortCrRef(this.provider, watch.iid);
+      this.mainBtn.textContent = `${prefix} · part of ${ref}`;
+      this.mainBtn.title = `Tracked as part of ${watch.projectPath}${ref} “${watch.title}” (${stageLabel(watch.stage, this.repoConfig, this.provider)})`;
       this.mainBtn.classList.add('on');
     } else if (this.current) {
-      const label = 'stage' in this.current ? stageLabel(this.current.stage, this.repoConfig) : this.current.status;
+      const label = 'stage' in this.current ? stageLabel(this.current.stage, this.repoConfig, this.provider) : this.current.status;
       const prefix = historical ? '✓ Already watched' : '🔔 Watching';
       this.mainBtn.textContent = `${prefix} · ${label}`;
       this.mainBtn.title = '';
       this.mainBtn.classList.add('on');
     } else {
       this.mainBtn.title = '';
-      this.mainBtn.textContent = this.target?.kind === 'pipeline' ? '🔔 Watch pipeline' : '🔔 Watch until staging';
+      const pipelineNoun = this.provider === 'github' ? 'run' : 'pipeline';
+      this.mainBtn.textContent = this.target?.kind === 'pipeline' ? `🔔 Watch ${pipelineNoun}` : '🔔 Watch until staging';
       this.mainBtn.classList.remove('on');
     }
 

@@ -1,13 +1,15 @@
 import { bus } from '../../platform/messaging';
-import { parseTarget, type Target } from '../../shared/target';
+import { storage } from '../../platform/storage';
+import { describeTarget, parseTarget, type Target } from '../../shared/target';
 import { h } from '../shared/dom';
+import { providerLogo } from '../shared/logos';
 
 export function addWatchForm(
   tabTarget: Target | null,
   tabState: 'unwatched' | 'active' | 'history',
   onAdded: (message: string) => void,
 ): HTMLElement {
-  const input = h('input', { type: 'text', placeholder: 'Paste an MR or pipeline URL' });
+  const input = h('input', { type: 'text', placeholder: 'Paste an MR, PR, pipeline or Actions run URL' });
   const errEl = h('div', { class: 'small error-text' });
 
   const add = async (target: Target) => {
@@ -22,16 +24,19 @@ export function addWatchForm(
     }
   };
 
-  const tabName = tabTarget
-    ? `${tabTarget.projectPath.split('/').pop()}${tabTarget.kind === 'mr' ? '!' : ' pipeline #'}${tabTarget.id}`
-    : '';
+  const tabName = tabTarget ? describeTarget(tabTarget) : '';
 
   return h(
     'div',
     { class: 'stack' },
     tabTarget &&
       tabState === 'unwatched' &&
-      h('button', { type: 'button', class: 'primary', onclick: () => void add(tabTarget) }, `🔔 Watch ${tabName}`),
+      h(
+        'button',
+        { type: 'button', class: 'primary watch-tab', onclick: () => void add(tabTarget) },
+        providerLogo(tabTarget.provider),
+        `Watch ${tabName}`,
+      ),
     tabTarget &&
       tabState === 'history' &&
       h('button', { type: 'button', disabled: true }, `✓ Already watched ${tabName}`),
@@ -39,12 +44,13 @@ export function addWatchForm(
       'form',
       {
         class: 'row',
-        onsubmit: (event) => {
+        onsubmit: async (event) => {
           event.preventDefault();
 
-          const parsed = parseTarget(input.value.trim());
+          const { providers } = await storage.get('settings');
+          const parsed = parseTarget(input.value.trim(), providers);
           if (!parsed) {
-            errEl.textContent = 'Paste a merge request or pipeline URL.';
+            errEl.textContent = 'That doesn’t look like a merge request, pull request, pipeline or Actions run URL.';
             return;
           }
 

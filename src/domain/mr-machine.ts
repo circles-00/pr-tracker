@@ -1,42 +1,21 @@
-import { GitLabClient, GitLabError } from '../api/gitlab';
+import { isStatus } from '../api/http';
+import type { ProviderClient } from '../api/provider';
 import { bumpHistoryRevision, historyDb } from '../platform/history-db';
 import { notifications } from '../platform/notifications';
 import { storage } from '../platform/storage';
 import {
   DEFAULT_NOTIFY,
-  DEFAULT_REQUIRED_APPROVALS,
   FAILED_PIPELINE_STATUSES,
   FINISHED_STAGES,
+  NO_CI_GRACE_MS,
   STALE_AFTER_MS,
 } from '../shared/constants';
 import { describeWatch } from '../shared/format';
-import { ruleMatches } from '../shared/rules';
+import { capitalize, crKey, PROVIDER_META, pipelineLabel, projectKey, providerOf, shortCrRef } from '../shared/providers';
+import { ruleAppliesTo, ruleMatches } from '../shared/rules';
 import type { AddResult, RepoConfig, Watch } from '../shared/types';
 import { getOrDetectRepoConfig } from './repo-config';
 import { createWatch, relatePipeline } from './watch-factory';
-
-const TRANSIENT_MERGE_STATUSES: ReadonlySet<string> = new Set([
-  'checking',
-  'unchecked',
-  'preparing',
-  'approvals_syncing',
-  'ci_must_pass',
-  'ci_still_running',
-  'mergeable',
-]);
-
-const BLOCKED_REASONS: Record<string, string> = {
-  not_approved: 'needs approval',
-  requested_changes: 'changes requested',
-  conflict: 'has merge conflicts',
-  need_rebase: 'needs a rebase',
-  draft_status: 'is a draft',
-  discussions_not_resolved: 'has unresolved threads',
-  blocked_status: 'is blocked by another MR',
-  external_status_checks: 'external status checks failing',
-  jira_association_missing: 'missing Jira issue',
-  not_open: 'is not open',
-};
 
 const shortSha = (sha?: string): string => sha?.slice(0, 8) ?? '?';
 
@@ -45,119 +24,110 @@ function snippetOf(body: string, maxLen = 120): string {
   return collapsed.length > maxLen ? `${collapsed.slice(0, maxLen - 1)}…` : collapsed;
 }
 
-async function checkOpenThreads(gl: GitLabClient, watch: Watch): Promise<void> {
-  const { settings, me } = await storage.getMany(['settings', 'me']);
+function terms(watch: Watch) {
+  const provider = providerOf(watch);
+  return { provider, ...PROVIDER_META[provider], ref: (n: number) => shortCrRef(provider, n) };
+}
+
+async function checkOpenThreads(client: ProviderClient, watch: Watch): Promise<void> {
+  const { settings, accounts } = await storage.getMany(['settings', 'accounts']);
   if (!settings.notifyNewThreads) return;
 
-  const discussions = await gl.mrDiscussions(watch.projectId, watch.iid);
+  const me = accounts[client.provider]?.me;
+  const threads = await client.openThreads(watch.projectId, watch.iid, watch.webUrl);
 
-  for (const discussion of discussions) {
-    if (discussion.individual_note) continue;
+  for (const thread of threads) {
+    if (me && thread.author === me.username) continue;
 
-    const openNote = discussion.notes.find((n) => !n.system && n.resolvable && !n.resolved);
-    if (!openNote) continue;
-    if (me && openNote.author.username === me.username) continue;
-
-    const preview = snippetOf(openNote.body);
+    const preview = snippetOf(thread.body);
     await notifications.notifyWatch(
       watch,
       'threads',
-      `thread-${discussion.id}`,
+      `thread-${thread.id}`,
       '💬 New open thread',
-      preview ? `@${openNote.author.username}: ${preview}` : `Opened by @${openNote.author.username}`,
-      `${watch.webUrl}#note_${openNote.id}`,
+      preview ? `@${thread.author}: ${preview}` : `Opened by @${thread.author}`,
+      thread.url,
       { severity: 'warning' },
     );
   }
 }
 
-async function checkApprovals(gl: GitLabClient, watch: Watch): Promise<void> {
+async function checkApprovals(client: ProviderClient, watch: Watch): Promise<void> {
   if (watch.sent.includes('approved')) return;
 
   const settings = await storage.get('settings');
   if (!settings.notifyApprovals) return;
 
-  let approvals;
-  try {
-    approvals = await gl.mrApprovals(watch.projectId, watch.iid);
-  } catch (err) {
-    if (err instanceof GitLabError && (err.status === 403 || err.status === 404)) return;
-    throw err;
-  }
+  const approvals = await client.approvals(watch.projectId, watch.iid);
+  if (!approvals?.satisfied) return;
 
-  const required = approvals.approvals_required > 0 ? approvals.approvals_required : DEFAULT_REQUIRED_APPROVALS;
-  const approvers = approvals.approved_by.map((entry) => `@${entry.user.username}`);
-  const satisfied =
-    approvals.approvals_required > 0
-      ? approvals.approved && approvers.length >= required
-      : approvers.length >= required;
+  const { cr } = terms(watch);
+  const approvers = approvals.approvers.map((name) => `@${name}`);
+  const count = `${approvers.length}/${approvals.required}`;
+  const byText = approvers.length > 0 ? `Approved by ${approvers.join(', ')} (${count}).` : `${count} approvals reached.`;
 
-  if (!satisfied) return;
-
-  const byText = approvers.length > 0 ? `Approved by ${approvers.join(', ')} (${approvers.length}/${required}).` : `${approvers.length}/${required} approvals reached.`;
-  await notifications.notifyWatch(
-    watch,
-    'approvals',
-    'approved',
-    '👍 MR approved',
-    `${byText} Ready to merge.`,
-    watch.webUrl,
-    { severity: 'success' },
-  );
+  await notifications.notifyWatch(watch, 'approvals', 'approved', `👍 ${cr} approved`, `${byText} Ready to merge.`, watch.webUrl, {
+    severity: 'success',
+  });
 }
 
 async function finishWatch(watch: Watch, pipelineUrl: string): Promise<void> {
   watch.stage = 'done';
+  const label = watch.pipeline ? pipelineLabel(providerOf(watch), watch.pipeline) : 'CI';
+
   await notifications.notifyWatch(
     watch,
     'staging',
     'staging',
     '✅ On staging',
-    `Pipeline #${watch.pipeline?.id} passed.`,
+    `${capitalize(label)} passed.`,
     pipelineUrl,
     { severity: 'success' },
   );
 }
 
-async function stepOpen(gl: GitLabClient, watch: Watch, cfg: RepoConfig): Promise<void> {
-  const mr = await gl.mr(watch.projectId, watch.iid);
+async function stepOpen(client: ProviderClient, watch: Watch, cfg: RepoConfig): Promise<void> {
+  const { cr, ci } = terms(watch);
+  const mr = await client.changeRequest(watch.projectId, watch.iid);
 
   watch.title = mr.title;
-  watch.sourceBranch = mr.source_branch;
-  watch.targetBranch = mr.target_branch;
-  relatePipeline(watch, mr.head_pipeline?.id);
+  watch.sourceBranch = mr.sourceBranch;
+  watch.targetBranch = mr.targetBranch;
+  relatePipeline(watch, mr.headPipeline);
 
   if (mr.state === 'closed') {
     watch.stage = 'closed';
-    await notifications.notifyWatch(watch, 'failures', 'closed', '❌ MR closed', 'Closed without merging.', watch.webUrl, {
+    await notifications.notifyWatch(watch, 'failures', 'closed', `❌ ${cr} closed`, 'Closed without merging.', watch.webUrl, {
       severity: 'error',
     });
     return;
   }
 
   if (mr.state !== 'merged') {
-    const pipeline = mr.head_pipeline;
+    const pipeline = await client.headPipeline(watch.projectId, mr);
+    relatePipeline(watch, pipeline);
+
     if (pipeline && FAILED_PIPELINE_STATUSES.has(pipeline.status)) {
       await notifications.notifyWatch(
         watch,
         'failures',
         `mr-pipe-${pipeline.id}-${pipeline.status}`,
-        '❌ MR pipeline failed',
-        `Pipeline #${pipeline.id} ${pipeline.status}.`,
-        pipeline.web_url,
+        `❌ ${cr} ${ci} failed`,
+        `${capitalize(pipelineLabel(client.provider, pipeline))} ${pipeline.status}.`,
+        pipeline.webUrl,
         { severity: 'error' },
       );
     }
 
-    await checkOpenThreads(gl, watch);
-    await checkApprovals(gl, watch);
+    await checkOpenThreads(client, watch);
+    await checkApprovals(client, watch);
     return;
   }
 
-  watch.mergeSha = mr.merge_commit_sha ?? mr.squash_commit_sha ?? mr.sha;
+  watch.mergeSha = mr.mergeSha ?? mr.headSha;
   watch.mergedAt = new Date().toISOString();
 
-  if (cfg.promotion && mr.target_branch === cfg.promotion.from) {
+  if (cfg.promotion && mr.targetBranch === cfg.promotion.from) {
     watch.stage = 'in_develop';
 
     const next =
@@ -167,14 +137,14 @@ async function stepOpen(gl: GitLabClient, watch: Watch, cfg: RepoConfig): Promis
           ? `Promote to ${cfg.promotion.to}?`
           : `Waiting for someone to promote to ${cfg.promotion.to}.`;
 
-    await notifications.notifyWatch(watch, 'merged', 'merged', `Merged into ${mr.target_branch}`, next, watch.webUrl, {
+    await notifications.notifyWatch(watch, 'merged', 'merged', `Merged into ${mr.targetBranch}`, next, watch.webUrl, {
       severity: 'info',
       promoteButton: watch.autoPromote === 'ask',
     });
     return;
   }
 
-  if (mr.target_branch === cfg.deployBranch) {
+  if (mr.targetBranch === cfg.deployBranch) {
     watch.stage = 'on_master';
     watch.masterSha = watch.mergeSha;
 
@@ -183,7 +153,7 @@ async function stepOpen(gl: GitLabClient, watch: Watch, cfg: RepoConfig): Promis
       'masterMerged',
       'merged',
       `Merged into ${cfg.deployBranch}`,
-      'Waiting for the pipeline…',
+      `Waiting for the ${ci}…`,
       watch.webUrl,
       { severity: 'info' },
     );
@@ -193,11 +163,11 @@ async function stepOpen(gl: GitLabClient, watch: Watch, cfg: RepoConfig): Promis
   watch.stage = 'done';
   watch.log.push({
     at: new Date().toISOString(),
-    text: `Merged into ${mr.target_branch} (not a staging path, stopped tracking)`,
+    text: `Merged into ${mr.targetBranch} (not a staging path, stopped tracking)`,
   });
 }
 
-async function stepInDevelop(gl: GitLabClient, watch: Watch, cfg: RepoConfig): Promise<void> {
+async function stepInDevelop(client: ProviderClient, watch: Watch, cfg: RepoConfig): Promise<void> {
   if (!cfg.promotion) {
     watch.stage = 'on_master';
     watch.masterSha = watch.mergeSha;
@@ -207,44 +177,41 @@ async function stepInDevelop(gl: GitLabClient, watch: Watch, cfg: RepoConfig): P
   const mergeSha = watch.mergeSha;
   if (!mergeSha) return;
 
+  const { cr, ci, ref } = terms(watch);
   const promo = cfg.promotion;
-  const target = await gl.branch(watch.projectId, promo.to);
+  const targetHead = await client.branchHead(watch.projectId, promo.to);
 
-  if (await gl.isAncestor(watch.projectId, mergeSha, target.commit.id)) {
+  if (await client.isAncestor(watch.projectId, mergeSha, targetHead)) {
     watch.stage = 'on_master';
-    watch.masterSha = target.commit.id;
+    watch.masterSha = targetHead;
 
     await notifications.notifyWatch(
       watch,
       'masterMerged',
       'master-merged',
       `Merged into ${promo.to}`,
-      'Waiting for the pipeline…',
+      `Waiting for the ${ci}…`,
       watch.webUrl,
       { severity: 'info' },
     );
     return;
   }
 
-  const [open] = await gl.openMrsBetween(watch.projectId, promo.from, promo.to);
+  const [open] = await client.openChangeRequestsBetween(watch.projectId, promo.from, promo.to);
 
   if (open) {
-    if (!(await gl.isAncestor(watch.projectId, mergeSha, open.sha))) return;
+    if (!(await client.isAncestor(watch.projectId, mergeSha, open.headSha))) return;
 
-    watch.promotion = {
-      iid: open.iid,
-      webUrl: open.web_url,
-      autoMergeSet: Boolean(open.merge_when_pipeline_succeeds),
-    };
+    watch.promotion = { iid: open.number, webUrl: open.webUrl, autoMergeSet: open.autoMergeEnabled };
     watch.stage = 'promotion_open';
 
     await notifications.notifyWatch(
       watch,
       'promotion',
-      `promo-${open.iid}`,
-      `${promo.from} → ${promo.to} MR found`,
-      `!${open.iid} includes your change.`,
-      open.web_url,
+      `promo-${open.number}`,
+      `${promo.from} → ${promo.to} ${cr} found`,
+      `${ref(open.number)} includes your change.`,
+      open.webUrl,
       { severity: 'info' },
     );
     return;
@@ -253,45 +220,44 @@ async function stepInDevelop(gl: GitLabClient, watch: Watch, cfg: RepoConfig): P
   if (watch.autoPromote !== 'on' && !watch.promoteRequested) return;
 
   try {
-    const created = await gl.createMr(watch.projectId, {
-      source_branch: promo.from,
-      target_branch: promo.to,
+    const created = await client.createChangeRequest(watch.projectId, {
+      source: promo.from,
+      target: promo.to,
       title: `Merge ${promo.from} into ${promo.to}`,
-      remove_source_branch: false,
     });
 
-    gl.clearCache();
-    watch.promotion = { iid: created.iid, webUrl: created.web_url, autoMergeSet: false };
+    client.clearCache();
+    watch.promotion = { iid: created.number, webUrl: created.webUrl, autoMergeSet: false };
     watch.stage = 'promotion_open';
 
     await notifications.notifyWatch(
       watch,
       'promotion',
-      `promo-${created.iid}`,
+      `promo-${created.number}`,
       `Opened ${promo.from} → ${promo.to}`,
-      `!${created.iid} created, enabling auto-merge…`,
-      created.web_url,
+      `${ref(created.number)} created, enabling auto-merge…`,
+      created.webUrl,
       { severity: 'info', action: true },
     );
   } catch (err) {
-    // 409 means another promotion MR was opened concurrently; next tick picks it up.
-    if (err instanceof GitLabError && err.status === 409) return;
+    // 409 means another promotion MR / PR was opened concurrently; next tick picks it up.
+    if (isStatus(err, 409)) return;
     throw err;
   }
 }
 
-async function stepPromotionOpen(gl: GitLabClient, watch: Watch, cfg: RepoConfig): Promise<void> {
+async function stepPromotionOpen(client: ProviderClient, watch: Watch, cfg: RepoConfig): Promise<void> {
   const promo = watch.promotion;
   if (!promo) {
     watch.stage = 'in_develop';
     return;
   }
 
-  const mr = await gl.mr(watch.projectId, promo.iid);
-  relatePipeline(watch, mr.head_pipeline?.id);
+  const { cr, ci, ref } = terms(watch);
+  const mr = await client.changeRequest(watch.projectId, promo.iid);
 
   if (mr.state === 'merged') {
-    watch.masterSha = mr.merge_commit_sha ?? mr.squash_commit_sha ?? mr.sha;
+    watch.masterSha = mr.mergeSha ?? mr.headSha;
     watch.stage = 'on_master';
 
     await notifications.notifyWatch(
@@ -299,8 +265,8 @@ async function stepPromotionOpen(gl: GitLabClient, watch: Watch, cfg: RepoConfig
       'masterMerged',
       'master-merged',
       `Merged into ${cfg.deployBranch}`,
-      `!${mr.iid} merged, waiting for the pipeline…`,
-      mr.web_url,
+      `${ref(mr.number)} merged, waiting for the ${ci}…`,
+      mr.webUrl,
       { severity: 'info' },
     );
     return;
@@ -310,10 +276,10 @@ async function stepPromotionOpen(gl: GitLabClient, watch: Watch, cfg: RepoConfig
     await notifications.notifyWatch(
       watch,
       'failures',
-      `promo-closed-${mr.iid}`,
-      '❌ Promotion MR closed',
-      `!${mr.iid} was closed without merging.`,
-      mr.web_url,
+      `promo-closed-${mr.number}`,
+      `❌ Promotion ${cr} closed`,
+      `${ref(mr.number)} was closed without merging.`,
+      mr.webUrl,
       { severity: 'error' },
     );
 
@@ -322,17 +288,19 @@ async function stepPromotionOpen(gl: GitLabClient, watch: Watch, cfg: RepoConfig
     return;
   }
 
-  promo.autoMergeSet = Boolean(mr.merge_when_pipeline_succeeds);
+  promo.autoMergeSet = mr.autoMergeEnabled;
 
-  const pipeline = mr.head_pipeline;
+  const pipeline = await client.headPipeline(watch.projectId, mr);
+  relatePipeline(watch, pipeline);
+
   if (pipeline && FAILED_PIPELINE_STATUSES.has(pipeline.status)) {
     await notifications.notifyWatch(
       watch,
       'failures',
       `promo-pipe-${pipeline.id}-${pipeline.status}`,
-      '❌ Promotion pipeline failed',
-      `!${mr.iid} pipeline #${pipeline.id} ${pipeline.status}.`,
-      pipeline.web_url,
+      `❌ Promotion ${ci} failed`,
+      `${ref(mr.number)} ${pipelineLabel(client.provider, pipeline)} ${pipeline.status}.`,
+      pipeline.webUrl,
       { severity: 'error' },
     );
   }
@@ -340,70 +308,67 @@ async function stepPromotionOpen(gl: GitLabClient, watch: Watch, cfg: RepoConfig
   const wantsAutoMerge = watch.autoPromote === 'on' || Boolean(watch.promoteRequested);
   if (!wantsAutoMerge || promo.autoMergeSet) return;
 
-  try {
-    const res = await gl.setAutoMerge(watch.projectId, mr.iid, mr.sha);
-    gl.clearCache();
+  const result = await client.enableAutoMerge(watch.projectId, mr);
+  client.clearCache();
 
-    promo.autoMergeSet = Boolean(res.merge_when_pipeline_succeeds) || res.state === 'merged';
-    promo.blockedReason = undefined;
+  if (result.kind === 'pending') return;
 
-    if (promo.autoMergeSet) {
-      await notifications.notifyWatch(
-        watch,
-        'promotion',
-        `automerge-${mr.iid}`,
-        'Auto-merge enabled',
-        `!${mr.iid} will merge when its pipeline passes.`,
-        mr.web_url,
-        { severity: 'info', action: true },
-      );
-    }
-  } catch (err) {
-    if (!(err instanceof GitLabError) || ![401, 403, 405, 406, 409, 422].includes(err.status)) {
-      throw err;
-    }
-
-    const status = mr.detailed_merge_status ?? 'unknown';
-    if (err.status !== 403 && TRANSIENT_MERGE_STATUSES.has(status)) return;
-
-    const reason = err.status === 403 ? 'you lack permission to merge' : (BLOCKED_REASONS[status] ?? status);
-    promo.blockedReason = reason;
-
+  if (result.kind === 'blocked') {
+    promo.blockedReason = result.reason;
     await notifications.notifyWatch(
       watch,
       'failures',
-      `blocked-${mr.iid}-${status}-${err.status}`,
+      `blocked-${mr.number}-${result.code}`,
       '⚠️ Auto-merge blocked',
-      `!${mr.iid} ${reason}.`,
-      mr.web_url,
+      `${ref(mr.number)} ${result.reason}.`,
+      mr.webUrl,
       { severity: 'warning', action: true },
     );
+    return;
   }
+
+  promo.autoMergeSet = true;
+  promo.blockedReason = undefined;
+
+  await notifications.notifyWatch(
+    watch,
+    'promotion',
+    `automerge-${mr.number}`,
+    result.kind === 'merged' ? 'Promotion merged' : 'Auto-merge enabled',
+    result.kind === 'merged'
+      ? `${ref(mr.number)} was ready and has been merged.`
+      : `${ref(mr.number)} will merge when its ${ci} passes.`,
+    mr.webUrl,
+    { severity: 'info', action: true },
+  );
 }
 
-async function stepOnMaster(gl: GitLabClient, watch: Watch, cfg: RepoConfig): Promise<void> {
+async function stepOnMaster(client: ProviderClient, watch: Watch, cfg: RepoConfig): Promise<void> {
   const masterSha = watch.masterSha ?? watch.mergeSha;
   if (!masterSha) return;
 
-  const [pipe] = await gl.pipelines(watch.projectId, { ref: cfg.deployBranch, sha: masterSha });
+  const { ci } = terms(watch);
+  const pipe = await client.pipelineForCommit(watch.projectId, cfg.deployBranch, masterSha);
 
   if (pipe) {
-    watch.pipeline = { id: pipe.id, webUrl: pipe.web_url, status: pipe.status };
-    relatePipeline(watch, pipe.id);
+    watch.pipeline = { id: pipe.id, webUrl: pipe.webUrl, status: pipe.status, label: pipe.label };
+    relatePipeline(watch, pipe);
 
     if (pipe.status === 'success') {
-      await finishWatch(watch, pipe.web_url);
+      await finishWatch(watch, pipe.webUrl);
       return;
     }
+
+    const label = capitalize(pipelineLabel(client.provider, pipe));
 
     if (FAILED_PIPELINE_STATUSES.has(pipe.status)) {
       await notifications.notifyWatch(
         watch,
         'failures',
         `master-pipe-${pipe.id}-${pipe.status}`,
-        `❌ ${cfg.deployBranch} pipeline ${pipe.status}`,
-        `Pipeline #${pipe.id} for ${shortSha(masterSha)}. Still watching in case it's retried.`,
-        pipe.web_url,
+        `❌ ${cfg.deployBranch} ${ci} ${pipe.status}`,
+        `${label} for ${shortSha(masterSha)}. Still watching in case it's retried.`,
+        pipe.webUrl,
         { severity: 'error' },
       );
     } else if (pipe.status === 'manual') {
@@ -411,50 +376,63 @@ async function stepOnMaster(gl: GitLabClient, watch: Watch, cfg: RepoConfig): Pr
         watch,
         'failures',
         `master-pipe-${pipe.id}-manual`,
-        `⏸ ${cfg.deployBranch} pipeline waiting`,
-        `Pipeline #${pipe.id} is waiting on a manual job.`,
-        pipe.web_url,
+        `⏸ ${cfg.deployBranch} ${ci} waiting`,
+        `${label} is waiting on a manual step.`,
+        pipe.webUrl,
         { severity: 'warning' },
       );
     }
   }
 
-  const [latestOk] = await gl.pipelines(watch.projectId, {
-    ref: cfg.deployBranch,
-    status: 'success',
-    per_page: 1,
-  });
+  const latestOk = await client.latestSuccessfulPipeline(watch.projectId, cfg.deployBranch);
 
   if (
     latestOk &&
     latestOk.id !== pipe?.id &&
     watch.mergeSha &&
-    (await gl.isAncestor(watch.projectId, watch.mergeSha, latestOk.sha))
+    (await client.isAncestor(watch.projectId, watch.mergeSha, latestOk.sha))
   ) {
-    watch.pipeline = { id: latestOk.id, webUrl: latestOk.web_url, status: latestOk.status };
-    relatePipeline(watch, latestOk.id);
-    await finishWatch(watch, latestOk.web_url);
+    watch.pipeline = { id: latestOk.id, webUrl: latestOk.webUrl, status: latestOk.status, label: latestOk.label };
+    relatePipeline(watch, latestOk);
+    await finishWatch(watch, latestOk.webUrl);
+    return;
+  }
+
+  // Repos without any CI never report a pipeline; once it has clearly not started, call it shipped.
+  const since = Date.parse(watch.mergedAt ?? watch.createdAt);
+  if (!pipe && !latestOk && PROVIDER_META[client.provider].finishWithoutCi && Date.now() - since > NO_CI_GRACE_MS) {
+    watch.stage = 'done';
+    watch.log.push({ at: new Date().toISOString(), text: `No ${ci} ran on ${cfg.deployBranch}; marked as shipped` });
+    await notifications.notifyWatch(
+      watch,
+      'staging',
+      'staging',
+      `✅ In ${cfg.deployBranch}`,
+      `No ${ci} reported for ${cfg.deployBranch}, so this is as far as it goes.`,
+      watch.webUrl,
+      { severity: 'success' },
+    );
   }
 }
 
-export async function advanceWatch(gl: GitLabClient, watch: Watch): Promise<RepoConfig> {
-  const cfg = await getOrDetectRepoConfig(gl, watch.projectId, watch.projectPath);
+export async function advanceWatch(client: ProviderClient, watch: Watch): Promise<RepoConfig> {
+  const cfg = await getOrDetectRepoConfig(client, watch.projectId, watch.projectPath);
 
   for (let i = 0; i < 4; i++) {
     const before = watch.stage;
 
     switch (watch.stage) {
       case 'open':
-        await stepOpen(gl, watch, cfg);
+        await stepOpen(client, watch, cfg);
         break;
       case 'in_develop':
-        await stepInDevelop(gl, watch, cfg);
+        await stepInDevelop(client, watch, cfg);
         break;
       case 'promotion_open':
-        await stepPromotionOpen(gl, watch, cfg);
+        await stepPromotionOpen(client, watch, cfg);
         break;
       case 'on_master':
-        await stepOnMaster(gl, watch, cfg);
+        await stepOnMaster(client, watch, cfg);
         break;
       default:
         return cfg;
@@ -478,14 +456,14 @@ export async function advanceWatch(gl: GitLabClient, watch: Watch): Promise<Repo
 }
 
 export async function catchUpWatch(
-  gl: GitLabClient,
+  client: ProviderClient,
   watch: Watch,
 ): Promise<{ finished: boolean; repo?: RepoConfig }> {
   watch.catchingUp = true;
   let repo: RepoConfig | undefined;
 
   try {
-    repo = await advanceWatch(gl, watch);
+    repo = await advanceWatch(client, watch);
   } finally {
     delete watch.catchingUp;
   }
@@ -499,10 +477,12 @@ export async function catchUpWatch(
   return { finished: true, repo };
 }
 
-export async function watchMr(gl: GitLabClient, projectPath: string, iid: number): Promise<AddResult> {
-  const project = await gl.project(projectPath);
-  const mr = await gl.mr(project.id, iid);
-  const key = `${project.id}!${iid}`;
+export async function watchMr(client: ProviderClient, projectPath: string, iid: number): Promise<AddResult> {
+  const provider = client.provider;
+  const project = await client.project(projectPath);
+  const mr = await client.changeRequest(project.id, iid);
+  const key = crKey(provider, project.id, iid);
+  const repoKey = projectKey(provider, project.id);
   const { watches, repos, rules } = await storage.getMany(['watches', 'repos', 'rules']);
 
   if (watches[key]) {
@@ -511,12 +491,12 @@ export async function watchMr(gl: GitLabClient, projectPath: string, iid: number
     return {
       key,
       finished: false,
-      message: `Already watching. ${describeWatch(watches[key], repos[project.id])}`,
+      message: `Already watching. ${describeWatch(watches[key], repos[repoKey])}`,
     };
   }
 
-  const matchedRule = rules.find((r) => r.enabled && ruleMatches(r, mr, project.path_with_namespace));
-  const watch = createWatch(mr, project.path_with_namespace, {
+  const matchedRule = rules.find((r) => r.enabled && ruleAppliesTo(r, provider) && ruleMatches(r, mr, project.path));
+  const watch = createWatch(provider, { ...mr, projectId: project.id, projectPath: project.path }, {
     ruleId: null,
     notify: matchedRule?.notify ?? DEFAULT_NOTIFY,
     autoPromote: matchedRule?.autoPromote ?? 'ask',
@@ -525,10 +505,10 @@ export async function watchMr(gl: GitLabClient, projectPath: string, iid: number
   await historyDb.table('mrHistory').delete(key);
 
   let finished = false;
-  let repo = repos[project.id];
+  let repo = repos[repoKey];
 
   try {
-    const res = await catchUpWatch(gl, watch);
+    const res = await catchUpWatch(client, watch);
     finished = res.finished;
     repo = res.repo ?? repo;
   } catch (err) {

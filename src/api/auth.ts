@@ -1,13 +1,16 @@
+import { getAccount, patchAccount } from '../platform/accounts';
 import { extension } from '../platform/extension';
 import { storage } from '../platform/storage';
+import { PROVIDER_META, type ProviderId } from '../shared/providers';
 import type { Auth } from '../shared/types';
 import { redirectUri } from './urls';
 
-const SCOPE = 'api';
+const GITLAB_SCOPE = 'api';
+const GITHUB_SCOPE = 'repo read:user';
 
 interface TokenResponse {
   access_token: string;
-  refresh_token: string;
+  refresh_token?: string;
   expires_in?: number;
 }
 
@@ -15,6 +18,16 @@ export interface AuthHeaderResult {
   headers: Record<string, string>;
   canRefresh: boolean;
 }
+
+export interface DeviceFlowStart {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export type DevicePollResult = 'pending' | 'slow_down' | 'done';
 
 function base64url(bytes: Uint8Array): string {
   let str = '';
@@ -30,35 +43,46 @@ async function sha256(input: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input)));
 }
 
-function toAuth(token: TokenResponse): Auth {
-  const lifetime = (token.expires_in ?? 7200) * 1000;
+function toOAuth(token: TokenResponse): Auth {
   return {
     kind: 'oauth',
     accessToken: token.access_token,
     refreshToken: token.refresh_token,
-    expiresAt: Date.now() + lifetime,
+    expiresAt: token.refresh_token ? Date.now() + (token.expires_in ?? 7200) * 1000 : undefined,
   };
 }
 
-export class AuthService {
-  private refreshing: Promise<Auth | null> | null = null;
+const DEVICE_ERRORS: Record<string, string> = {
+  expired_token: 'The code expired. Start again.',
+  access_denied: 'Authorization was denied on GitHub.',
+  incorrect_client_credentials: 'GitHub does not recognize that Client ID.',
+  device_flow_disabled: 'Device Flow is off for this OAuth app. Tick “Enable Device Flow” in its settings.',
+  unsupported_grant_type: 'GitHub rejected the sign-in request.',
+};
 
-  async signInWithOAuth(): Promise<void> {
-    const settings = await storage.get('settings');
-    const clientId = settings.oauthClientId.trim();
-    if (!clientId) {
-      throw new Error('Paste the Application ID from your GitLab OAuth application first.');
-    }
+export class AuthService {
+  private readonly refreshing = new Map<ProviderId, Promise<Auth | null>>();
+
+  private async save(provider: ProviderId, auth: Auth): Promise<void> {
+    await storage.update('accounts', (all) => {
+      all[provider] = { auth, me: null, error: null, connectedAt: new Date().toISOString() };
+    });
+  }
+
+  async signInWithGitLabOAuth(): Promise<void> {
+    const { gitlab } = (await storage.get('settings')).providers;
+    const clientId = gitlab.oauthClientId.trim();
+    if (!clientId) throw new Error('Paste the Application ID from your GitLab OAuth application first.');
 
     const verifier = randomString(64);
     const challenge = base64url(await sha256(verifier));
     const state = randomString(16);
 
-    const url = new URL(`${settings.baseUrl}/oauth/authorize`);
+    const url = new URL(`${gitlab.baseUrl}/oauth/authorize`);
     url.searchParams.set('client_id', clientId);
     url.searchParams.set('redirect_uri', redirectUri());
     url.searchParams.set('response_type', 'code');
-    url.searchParams.set('scope', SCOPE);
+    url.searchParams.set('scope', GITLAB_SCOPE);
     url.searchParams.set('state', state);
     url.searchParams.set('code_challenge', challenge);
     url.searchParams.set('code_challenge_method', 'S256');
@@ -74,7 +98,7 @@ export class AuthService {
     const code = params.get('code');
     if (!code) throw new Error('No authorization code returned.');
 
-    const token = await this.tokenRequest(settings.baseUrl, {
+    const token = await this.gitlabTokenRequest(gitlab.baseUrl, {
       client_id: clientId,
       code,
       grant_type: 'authorization_code',
@@ -82,43 +106,102 @@ export class AuthService {
       code_verifier: verifier,
     });
 
-    await storage.set('auth', toAuth(token));
-    await storage.set('authError', null);
+    await this.save('gitlab', toOAuth(token));
   }
 
-  async signInWithToken(token: string): Promise<void> {
+  async startGitHubDeviceFlow(): Promise<DeviceFlowStart> {
+    const { github } = (await storage.get('settings')).providers;
+    const clientId = github.oauthClientId.trim();
+    if (!clientId) throw new Error('Paste the Client ID from your GitHub OAuth app first.');
+
+    const res = await this.githubForm(`${github.baseUrl}/login/device/code`, { client_id: clientId, scope: GITHUB_SCOPE });
+    if (typeof res.error === 'string') throw new Error(DEVICE_ERRORS[res.error] ?? String(res.error_description ?? res.error));
+
+    return {
+      deviceCode: String(res.device_code),
+      userCode: String(res.user_code),
+      verificationUri: String(res.verification_uri),
+      expiresIn: Number(res.expires_in) || 900,
+      interval: Number(res.interval) || 5,
+    };
+  }
+
+  async pollGitHubDeviceFlow(deviceCode: string): Promise<DevicePollResult> {
+    const { github } = (await storage.get('settings')).providers;
+    const res = await this.githubForm(`${github.baseUrl}/login/oauth/access_token`, {
+      client_id: github.oauthClientId.trim(),
+      device_code: deviceCode,
+      grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+    });
+
+    if (res.error === 'authorization_pending') return 'pending';
+    if (res.error === 'slow_down') return 'slow_down';
+    if (typeof res.error === 'string') throw new Error(DEVICE_ERRORS[res.error] ?? String(res.error_description ?? res.error));
+
+    await this.save('github', toOAuth(res as unknown as TokenResponse));
+    return 'done';
+  }
+
+  async signInWithToken(provider: ProviderId, token: string): Promise<void> {
     const trimmed = token.trim();
     if (!trimmed) throw new Error('Personal access token cannot be empty.');
 
-    await storage.set('auth', { kind: 'pat', token: trimmed });
-    await storage.set('authError', null);
+    await this.save(provider, { kind: 'pat', token: trimmed });
   }
 
-  async signOut(): Promise<void> {
-    await storage.set('auth', null);
-    await storage.set('me', null);
+  async signOut(provider: ProviderId): Promise<void> {
+    await storage.update('accounts', (all) => {
+      delete all[provider];
+    });
+    await storage.update('lastDiscovery', (all) => {
+      delete all[provider];
+    });
   }
 
-  async getHeaders(forceRefresh = false): Promise<AuthHeaderResult | null> {
-    let current = await storage.get('auth');
+  async getHeaders(provider: ProviderId, forceRefresh = false): Promise<AuthHeaderResult | null> {
+    let current = (await getAccount(provider))?.auth;
     if (!current) return null;
+
+    const token = current.kind === 'pat' ? current.token : current.accessToken;
+    if (provider === 'github') {
+      return { headers: { Authorization: `Bearer ${token}` }, canRefresh: false };
+    }
 
     if (current.kind === 'pat') {
       return { headers: { 'PRIVATE-TOKEN': current.token }, canRefresh: false };
     }
 
-    if (forceRefresh || current.expiresAt - Date.now() < 60_000) {
-      this.refreshing ??= this.refreshOAuth(current).finally(() => {
-        this.refreshing = null;
-      });
-      current = await this.refreshing;
+    const refreshable = Boolean(current.refreshToken && current.expiresAt);
+    if (refreshable && (forceRefresh || current.expiresAt! - Date.now() < 60_000)) {
+      let pending = this.refreshing.get(provider);
+      if (!pending) {
+        pending = this.refreshGitLab(current).finally(() => this.refreshing.delete(provider));
+        this.refreshing.set(provider, pending);
+      }
+
+      current = (await pending) ?? undefined;
       if (!current || current.kind !== 'oauth') return null;
     }
 
-    return { headers: { Authorization: `Bearer ${current.accessToken}` }, canRefresh: true };
+    return { headers: { Authorization: `Bearer ${current.accessToken}` }, canRefresh: refreshable };
   }
 
-  private async tokenRequest(baseUrl: string, body: Record<string, string>): Promise<TokenResponse> {
+  private async githubForm(url: string, body: Record<string, string>): Promise<Record<string, unknown>> {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(body),
+    });
+
+    const text = await res.text();
+    try {
+      return JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      throw new Error(`GitHub sign-in failed (${res.status}). Check the server URL and Client ID.`);
+    }
+  }
+
+  private async gitlabTokenRequest(baseUrl: string, body: Record<string, string>): Promise<TokenResponse> {
     const res = await fetch(`${baseUrl}/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -132,22 +215,22 @@ export class AuthService {
     return (await res.json()) as TokenResponse;
   }
 
-  private async refreshOAuth(current: Extract<Auth, { kind: 'oauth' }>): Promise<Auth | null> {
-    const settings = await storage.get('settings');
+  private async refreshGitLab(current: Extract<Auth, { kind: 'oauth' }>): Promise<Auth | null> {
+    const { gitlab } = (await storage.get('settings')).providers;
 
     try {
-      const token = await this.tokenRequest(settings.baseUrl, {
-        client_id: settings.oauthClientId.trim(),
-        refresh_token: current.refreshToken,
+      const token = await this.gitlabTokenRequest(gitlab.baseUrl, {
+        client_id: gitlab.oauthClientId.trim(),
+        refresh_token: current.refreshToken ?? '',
         grant_type: 'refresh_token',
         redirect_uri: redirectUri(),
       });
-      const next = toAuth(token);
-      await storage.set('auth', next);
+      const next = toOAuth(token);
+      await patchAccount('gitlab', { auth: next });
       return next;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      await storage.set('authError', `Session expired, sign in again. (${message})`);
+      await patchAccount('gitlab', { error: `${PROVIDER_META.gitlab.name} session expired, sign in again. (${message})` });
       return null;
     }
   }

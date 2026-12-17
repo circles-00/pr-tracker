@@ -21,6 +21,13 @@ export interface ElementProps extends EventHandlerMap {
   checked?: boolean;
   selected?: boolean;
   disabled?: boolean;
+  open?: boolean;
+  role?: string;
+  autocomplete?: string;
+  spellcheck?: string;
+  'aria-label'?: string;
+  'aria-selected'?: string;
+  'aria-live'?: string;
 }
 
 export function h<K extends keyof HTMLElementTagNameMap>(
@@ -41,6 +48,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(
       el.selected = Boolean(val);
     } else if (key === 'disabled' && (el instanceof HTMLButtonElement || el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) {
       el.disabled = Boolean(val);
+    } else if (key === 'open' && el instanceof HTMLDetailsElement) {
+      el.open = Boolean(val);
     } else {
       el.setAttribute(key, val === true ? '' : String(val));
     }

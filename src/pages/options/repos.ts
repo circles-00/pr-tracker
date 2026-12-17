@@ -1,7 +1,9 @@
 import { bus } from '../../platform/messaging';
 import { storage } from '../../platform/storage';
+import { PROVIDER_META, projectKey, providerOf } from '../../shared/providers';
 import type { RepoConfig } from '../../shared/types';
 import { h } from '../shared/dom';
+import { providerLogo } from '../shared/logos';
 import { flashSaved } from './flash';
 
 function repoRow(cfg: RepoConfig): HTMLElement {
@@ -32,13 +34,26 @@ function repoRow(cfg: RepoConfig): HTMLElement {
         type: 'button',
         class: 'ghost',
         title: 'Forget and re-detect',
-        onclick: () => void bus.send('deleteRepo', { projectId: cfg.projectId }),
+        onclick: () => void bus.send('deleteRepo', { key: projectKey(providerOf(cfg), cfg.projectId) }),
       },
       '↺',
     ),
   );
 
-  return h('tr', {}, h('td', { class: 'truncate', title: cfg.path }, cfg.path), h('td', {}, fromInput), h('td', {}, deployInput), cell);
+  const provider = providerOf(cfg);
+  return h(
+    'tr',
+    {},
+    h(
+      'td',
+      { class: 'repo-cell', title: `${PROVIDER_META[provider].name} · ${cfg.path}` },
+      providerLogo(provider),
+      h('span', { class: 'truncate' }, cfg.path),
+    ),
+    h('td', {}, fromInput),
+    h('td', {}, deployInput),
+    cell,
+  );
 }
 
 export async function renderRepos(container: HTMLElement): Promise<void> {

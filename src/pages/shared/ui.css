@@ -117,3 +117,25 @@ label.check { display: inline-flex; align-items: center; gap: 5px; margin-right:
 .pill.bad { background: color-mix(in srgb, var(--bad) 18%, var(--bg)); color: var(--bad); }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 code { font-size: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; word-break: break-all; }
+
+/* Provider marks */
+.plogo { display: inline-flex; flex-shrink: 0; width: 14px; height: 14px; vertical-align: -2px; }
+.plogo svg { width: 100%; height: 100%; display: block; }
+.plogo-md { width: 20px; height: 20px; }
+.plogo-lg { width: 22px; height: 22px; }
+
+/* A button in the provider's own colour; set --brand on it or an ancestor. */
+button.btn-brand {
+  background: var(--brand, var(--accent));
+  border-color: var(--brand, var(--accent));
+  color: #fff;
+}
+button.btn-brand:hover {
+  background: color-mix(in srgb, var(--brand, var(--accent)) 86%, #000);
+  border-color: color-mix(in srgb, var(--brand, var(--accent)) 86%, #000);
+}
+.banner { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.banner.warn-banner { background: color-mix(in srgb, var(--warn) 14%, var(--bg)); color: var(--warn); }
+.row.wrap { flex-wrap: wrap; }
+@keyframes pt-spin { to { transform: rotate(360deg); } }
+@keyframes pt-rise { from { opacity: 0; transform: translateY(-4px); } }

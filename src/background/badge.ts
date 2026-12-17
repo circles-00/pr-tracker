@@ -1,20 +1,21 @@
+import { connectedProviders } from '../platform/accounts';
 import { extension } from '../platform/extension';
 import { storage } from '../platform/storage';
 
 export async function refreshBadge(): Promise<void> {
-  const { watches, pipelineWatches, feed, authError, auth, settings } = await storage.getMany([
+  const { watches, pipelineWatches, feed, accounts, settings } = await storage.getMany([
     'watches',
     'pipelineWatches',
     'feed',
-    'authError',
-    'auth',
+    'accounts',
     'settings',
   ]);
 
+  const connected = connectedProviders(accounts);
   const activeCount = Object.keys(watches).length + Object.keys(pipelineWatches).length;
   const unreadCount = feed.filter((item) => !item.read).length;
 
-  if (!auth || authError) {
+  if (!connected.length || connected.some((p) => accounts[p]?.error)) {
     await extension.setBadge('!', '#d93025');
     return;
   }

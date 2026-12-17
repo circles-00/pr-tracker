@@ -1,17 +1,29 @@
 import { auth } from '../api/auth';
-import { GitLabClient } from '../api/gitlab';
+import { createClient } from '../api/clients';
 import { watchMr } from '../domain/mr-machine';
 import { watchPipeline } from '../domain/pipelines';
 import { ensureMe, runPollTick } from '../domain/tick';
+import { connectedProviders, getAccount } from '../platform/accounts';
 import { historyDb } from '../platform/history-db';
 import type { MessageHandlers } from '../platform/messaging';
 import { notifications } from '../platform/notifications';
 import { session } from '../platform/session';
 import { storage } from '../platform/storage';
 import { EXPECT_TOKEN_TTL_MS } from '../shared/constants';
+import {
+  hostOf,
+  originOf,
+  PROVIDER_META,
+  projectKey,
+  providerOf,
+  samePath,
+  shortCrRef,
+  type ProviderId,
+} from '../shared/providers';
 import { coversPipeline, type Target } from '../shared/target';
-import type { AddResult, PipelineWatch, Watch } from '../shared/types';
+import type { AddResult, Me, PipelineWatch, Watch } from '../shared/types';
 import { refreshBadge } from './badge';
+import { syncProviderContentScripts } from './content-scripts';
 import { stateLock } from './lock';
 
 export async function runLockedTick(): Promise<void> {
@@ -26,33 +38,36 @@ export async function runLockedTick(): Promise<void> {
   });
 }
 
+const sameTarget = (target: Target) => (w: Watch | PipelineWatch) =>
+  providerOf(w) === target.provider && samePath(target.provider, w.projectPath, target.projectPath);
+
 async function findWatch(target: Target): Promise<Watch | PipelineWatch | null> {
   const db = historyDb;
+  const matches = sameTarget(target);
 
   if (target.kind === 'pipeline') {
     const { pipelineWatches, watches } = await storage.getMany(['pipelineWatches', 'watches']);
 
-    const own = Object.values(pipelineWatches).find(
-      (w) => w.projectPath === target.projectPath && w.pipelineId === target.id,
-    );
+    const own = Object.values(pipelineWatches).find((w) => matches(w) && w.pipelineId === target.id);
     if (own) return own;
 
-    const covering = Object.values(watches).find((w) => coversPipeline(w, target.projectPath, target.id));
+    const covering = Object.values(watches).find((w) => coversPipeline(w, target.provider, target.projectPath, target.id));
     if (covering) return covering;
 
-    const pastPipe = await db.table('pipelineHistory').findByIndex('by_target', [target.projectPath, target.id]);
+    const pastPipes = await db.table('pipelineHistory').findAllByIndex('by_target', [target.projectPath, target.id]);
+    const pastPipe = pastPipes.find(matches);
     if (pastPipe) return pastPipe;
 
     const candidates = await db.table('mrHistory').findAllByIndex('by_relatedPipelines', target.id);
-    return candidates.find((w) => coversPipeline(w, target.projectPath, target.id)) ?? null;
+    return candidates.find((w) => coversPipeline(w, target.provider, target.projectPath, target.id)) ?? null;
   }
 
   const watches = await storage.get('watches');
-  const active = Object.values(watches).find((w) => w.projectPath === target.projectPath && w.iid === target.id);
+  const active = Object.values(watches).find((w) => matches(w) && w.iid === target.id);
   if (active) return active;
 
-  const pastMr = await db.table('mrHistory').findByIndex('by_target', [target.projectPath, target.id]);
-  return pastMr ?? null;
+  const pastMrs = await db.table('mrHistory').findAllByIndex('by_target', [target.projectPath, target.id]);
+  return pastMrs.find(matches) ?? null;
 }
 
 async function patchWatch(key: string, fn: (watch: Watch) => void): Promise<void> {
@@ -61,27 +76,61 @@ async function patchWatch(key: string, fn: (watch: Watch) => void): Promise<void
   });
 }
 
+/** Explains, in the user's terms, why a URL cannot be watched with the current accounts. */
+async function assertCanWatch(target: Target): Promise<void> {
+  const { name } = PROVIDER_META[target.provider];
+  const [account, settings] = await Promise.all([getAccount(target.provider), storage.get('settings')]);
+
+  if (!account) throw new Error(`Connect your ${name} account first (Settings → Accounts).`);
+
+  const configured = settings.providers[target.provider].baseUrl;
+  if (target.origin && originOf(configured) !== target.origin) {
+    throw new Error(`This link is on ${hostOf(target.origin)}, but your ${name} account is on ${hostOf(configured)}.`);
+  }
+}
+
+async function connect(provider: ProviderId, signIn: () => Promise<void>): Promise<Me> {
+  const me = await stateLock.run(async () => {
+    await signIn();
+
+    try {
+      return await ensureMe(await createClient(provider));
+    } catch (err) {
+      // Do not keep credentials we could not use.
+      await auth.signOut(provider);
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`${PROVIDER_META[provider].name} did not accept these credentials. ${reason}`);
+    }
+  });
+
+  await syncProviderContentScripts();
+  void runLockedTick();
+  return me;
+}
+
 export function createMessageHandlers(): MessageHandlers {
   return {
     status: ({ target }) => findWatch(target),
 
     watch: async ({ target }) => {
+      await assertCanWatch(target);
+
       if (target.kind === 'pipeline') {
         const owner = await findWatch(target);
         if (owner && !owner.finishedAt && 'stage' in owner) {
           return {
             key: owner.key,
             finished: false,
-            message: `Already watched as part of ${owner.projectPath.split('/').pop()}!${owner.iid} “${owner.title}”.`,
+            message: `Already watched as part of ${owner.projectPath.split('/').pop()}${shortCrRef(providerOf(owner), owner.iid)} “${owner.title}”.`,
           } satisfies AddResult;
         }
       }
 
       const result = await stateLock.run(async () => {
-        const gl = await GitLabClient.create();
+        const client = await createClient(target.provider);
         return target.kind === 'pipeline'
-          ? watchPipeline(gl, target.projectPath, target.id)
-          : watchMr(gl, target.projectPath, target.id);
+          ? watchPipeline(client, target.projectPath, target.id)
+          : watchMr(client, target.projectPath, target.id);
       });
 
       await refreshBadge();
@@ -131,31 +180,26 @@ export function createMessageHandlers(): MessageHandlers {
 
     tick: () => runLockedTick(),
 
-    signInOAuth: async () => {
-      const me = await stateLock.run(async () => {
-        await auth.signInWithOAuth();
-        await storage.set('me', null);
-        return ensureMe(await GitLabClient.create());
-      });
+    signInGitLabOAuth: () => connect('gitlab', () => auth.signInWithGitLabOAuth()),
 
-      void runLockedTick();
+    githubDeviceStart: () => auth.startGitHubDeviceFlow(),
+
+    githubDevicePoll: async ({ deviceCode }) => {
+      // Polling only stores the token once GitHub has authorized it; then it is verified like any sign-in.
+      const status = await auth.pollGitHubDeviceFlow(deviceCode);
+      if (status !== 'done') return { status };
+
+      return { status: 'done', me: await connect('github', async () => undefined) };
+    },
+
+    signInToken: async ({ provider, token }) => {
+      const me = await connect(provider, () => auth.signInWithToken(provider, token));
+      await session.clearExpectToken(provider);
       return me;
     },
 
-    signInToken: async ({ token }) => {
-      const me = await stateLock.run(async () => {
-        await auth.signInWithToken(token);
-        await session.clearExpectToken();
-        await storage.set('me', null);
-        return ensureMe(await GitLabClient.create());
-      });
-
-      void runLockedTick();
-      return me;
-    },
-
-    signOut: async () => {
-      await stateLock.run(() => auth.signOut());
+    signOut: async ({ provider }) => {
+      await stateLock.run(() => auth.signOut(provider));
       await refreshBadge();
     },
 
@@ -167,16 +211,16 @@ export function createMessageHandlers(): MessageHandlers {
       });
     },
 
-    expectToken: async () => {
-      await session.setExpectTokenUntil(Date.now() + EXPECT_TOKEN_TTL_MS);
+    expectToken: async ({ provider }) => {
+      await session.setExpectTokenUntil(provider, Date.now() + EXPECT_TOKEN_TTL_MS);
       return true;
     },
 
-    isExpectingToken: async () => {
-      const until = await session.getExpectTokenUntil();
+    isExpectingToken: async ({ provider }) => {
+      const until = await session.getExpectTokenUntil(provider);
       if (until === null || until <= Date.now()) return false;
 
-      return !(await storage.get('auth'));
+      return !(await getAccount(provider));
     },
 
     setUiCollapsed: async ({ collapsed }) => {
@@ -188,10 +232,21 @@ export function createMessageHandlers(): MessageHandlers {
         storage.update('settings', (current) => ({
           ...current,
           ...patch,
+          providers: current.providers,
           pollMinutes:
             patch.pollMinutes !== undefined ? Math.max(0.5, Number(patch.pollMinutes) || 1) : current.pollMinutes,
         })),
       ),
+
+    updateProviderSettings: ({ provider, patch }) =>
+      stateLock.run(() =>
+        storage.update('settings', (current) => ({
+          ...current,
+          providers: { ...current.providers, [provider]: { ...current.providers[provider], ...patch } },
+        })),
+      ),
+
+    syncContentScripts: () => syncProviderContentScripts(),
 
     saveRule: ({ rule }) =>
       stateLock.run(() =>
@@ -207,14 +262,14 @@ export function createMessageHandlers(): MessageHandlers {
     saveRepo: ({ repo }) =>
       stateLock.run(() =>
         storage.update('repos', (repos) => {
-          repos[repo.projectId] = repo;
+          repos[projectKey(providerOf(repo), repo.projectId)] = repo;
         }),
       ),
 
-    deleteRepo: ({ projectId }) =>
+    deleteRepo: ({ key }) =>
       stateLock.run(() =>
         storage.update('repos', (repos) => {
-          delete repos[projectId];
+          delete repos[key];
         }),
       ),
 
@@ -228,14 +283,16 @@ export function createMessageHandlers(): MessageHandlers {
     },
 
     testToast: async () => {
-      const { baseUrl } = await storage.get('settings');
+      const { settings, accounts } = await storage.getMany(['settings', 'accounts']);
+      const provider = connectedProviders(accounts)[0] ?? 'gitlab';
 
       await stateLock.run(() =>
         notifications.show({
           title: '✅ Test notification',
-          message: 'Toasts on GitLab pages will appear in this corner.',
-          url: baseUrl,
+          message: 'Toasts on GitLab and GitHub pages will appear in this corner.',
+          url: settings.providers[provider].baseUrl,
           severity: 'success',
+          provider,
         }),
       );
     },

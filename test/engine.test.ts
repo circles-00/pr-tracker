@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { GitLabMergeRequest } from '../src/shared/types';
+import type { AutoPromote, GitLabMergeRequest, NotifyPrefs } from '../src/shared/types';
 
 const local: Record<string, unknown> = {};
 const session: Record<string, unknown> = {};
@@ -20,8 +20,8 @@ const createStorageArea = (data: Record<string, unknown>) => ({
   set: async (obj: Record<string, unknown>) => {
     Object.assign(data, structuredClone(obj));
   },
-  remove: async (key: string) => {
-    delete data[key];
+  remove: async (keys: string | string[]) => {
+    for (const key of Array.isArray(keys) ? keys : [keys]) delete data[key];
   },
 });
 
@@ -83,8 +83,11 @@ const mrJson = (iid: number, extra: Partial<GitLabMergeRequest>): GitLabMergeReq
   ...extra,
 });
 
-const baseFetch = async (url: string, init: { method?: string; body?: string } = {}): Promise<Response> => {
+type FetchInit = { method?: string; body?: string; headers?: Record<string, string> };
+
+const baseFetch = async (url: string, init: FetchInit = {}): Promise<Response> => {
   const u = new URL(url);
+  if (u.host === 'api.github.com') return githubFetch(u, init);
   const path = u.pathname.replace('/api/v4', '');
   const method = init.method ?? 'GET';
   state.calls.push(`${method} ${path}`);
@@ -154,13 +157,140 @@ const baseFetch = async (url: string, init: { method?: string; body?: string } =
   return ok({ message: `unhandled ${method} ${path}` }, 500);
 };
 
+
+interface GhRunFixture {
+  id: number;
+  workflow_id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  head_sha: string;
+  head_branch: string;
+  event: string;
+}
+
+const gh = {
+  pr: {
+    number: 5,
+    node_id: 'PR_5',
+    title: 'Add search',
+    state: 'open' as 'open' | 'closed',
+    draft: false,
+    merged_at: null as string | null,
+    merge_commit_sha: null as string | null,
+    mergeable_state: 'blocked',
+    auto_merge: null as unknown,
+    html_url: 'https://github.com/acme/web/pull/5',
+    user: { login: 'nikgh' },
+    head: { ref: 'feat-search', sha: 'h1' },
+    base: { ref: 'main', repo: { full_name: 'acme/web' } },
+  },
+  runs: [] as GhRunFixture[],
+  threads: [] as { id: string; isResolved: boolean; comments: { nodes: { body: string; url: string; author: { login: string } }[] } }[],
+  reviews: [] as { state: string; author: { login: string } }[],
+  reviewDecision: null as string | null,
+  autoMergeError: null as string | null,
+  calls: [] as string[],
+  authHeaders: [] as string[],
+};
+
+const githubFetch = async (u: URL, init: FetchInit): Promise<Response> => {
+  const method = init.method ?? 'GET';
+  const path = u.pathname;
+  gh.calls.push(`${method} ${path}${u.search}`);
+  gh.authHeaders.push(init.headers?.Authorization ?? '');
+  const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const runJson = (r: GhRunFixture) => ({
+    ...r,
+    display_title: gh.pr.title,
+    html_url: `https://github.com/acme/web/actions/runs/${r.id}`,
+    created_at: `2025-01-01T00:00:${String(r.id % 60).padStart(2, '0')}Z`,
+  });
+
+  if (path === '/user') return ok({ id: 9, login: 'nikgh', name: 'Nik', avatar_url: 'https://avatars/x' });
+  if (path === '/search/issues') {
+    const q = u.searchParams.get('q') ?? '';
+    if (q.includes('is:open') && gh.pr.state !== 'open') return ok({ items: [] });
+    return ok({
+      items: [
+        {
+          number: 5,
+          title: gh.pr.title,
+          state: gh.pr.state,
+          html_url: gh.pr.html_url,
+          repository_url: 'https://api.github.com/repos/acme/web',
+          pull_request: { merged_at: gh.pr.merged_at },
+        },
+      ],
+    });
+  }
+  if (path === '/repos/acme/web') {
+    return ok({ id: 77, full_name: 'acme/web', default_branch: 'main', html_url: 'https://github.com/acme/web' });
+  }
+  if (path === '/repos/acme/web/pulls/5') return ok(gh.pr);
+  if (path === '/repos/acme/web/pulls/5/merge' && method === 'PUT') {
+    gh.pr = { ...gh.pr, state: 'closed', merged_at: '2025-01-02T00:00:00Z', merge_commit_sha: 'gm1' };
+    return ok({ merged: true, sha: 'gm1' });
+  }
+  const branch = path.match(/^\/repos\/acme\/web\/branches\/(.+)$/);
+  if (branch) {
+    return decodeURIComponent(branch[1]) === 'main'
+      ? ok({ name: 'main', commit: { sha: gh.pr.merge_commit_sha ?? 'gm0' } })
+      : ok({ message: 'Branch not found' }, 404);
+  }
+  const run = path.match(/^\/repos\/acme\/web\/actions\/runs\/(\d+)(\/jobs)?$/);
+  if (run) {
+    const r = gh.runs.find((x) => x.id === Number(run[1]))!;
+    if (run[2]) return ok({ jobs: [{ name: 'test', conclusion: r.conclusion }, { name: 'lint', conclusion: 'success' }] });
+    return ok(runJson(r));
+  }
+  if (path === '/repos/acme/web/actions/runs') {
+    let list = gh.runs;
+    const sha = u.searchParams.get('head_sha');
+    const br = u.searchParams.get('branch');
+    const event = u.searchParams.get('event');
+    if (sha) list = list.filter((r) => r.head_sha === sha);
+    if (br) list = list.filter((r) => r.head_branch === br);
+    if (event) list = list.filter((r) => r.event === event);
+    return ok({ workflow_runs: [...list].reverse().map(runJson) });
+  }
+  if (/\/commits\/[^/]+\/check-runs$/.test(path)) return ok({ check_runs: [] });
+  if (/\/commits\/[^/]+\/status$/.test(path)) return ok({ state: 'pending', statuses: [] });
+  const compare = path.match(/^\/repos\/acme\/web\/compare\/(.+)\.\.\.(.+)$/);
+  if (compare) return ok({ status: compare[1] === compare[2] ? 'identical' : 'ahead' });
+  if (path === '/graphql') {
+    const body = JSON.parse(init.body!) as { query: string };
+    if (body.query.includes('enablePullRequestAutoMerge')) {
+      if (gh.autoMergeError) return ok({ errors: [{ message: gh.autoMergeError }] });
+      gh.pr = { ...gh.pr, auto_merge: { enabled_by: { login: 'nikgh' } } };
+      return ok({ data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: { enabledAt: 'now' } } } } });
+    }
+    return ok({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewDecision: gh.reviewDecision,
+            latestOpinionatedReviews: { nodes: gh.reviews },
+            reviewThreads: { nodes: gh.threads },
+          },
+        },
+      },
+    });
+  }
+  return ok({ message: `unhandled github ${method} ${path}` }, 500);
+};
+
 (globalThis as unknown as { fetch: typeof baseFetch }).fetch = baseFetch;
 
 const { runPollTick } = await import('../src/domain/tick');
 const { catchUpWatch } = await import('../src/domain/mr-machine');
 const { createWatch } = await import('../src/domain/watch-factory');
 const { watchPipeline } = await import('../src/domain/pipelines');
-const { GitLabClient, GitLabError } = await import('../src/api/gitlab');
+const { GitLabClient, toChangeRequest } = await import('../src/api/gitlab');
+const { GitHubClient, rollUpStatuses } = await import('../src/api/github');
+const { ProviderError } = await import('../src/api/http');
+const { parseTarget } = await import('../src/shared/target');
+const { hydrateSettings } = await import('../src/platform/storage');
 const { notifications: notificationService } = await import('../src/platform/notifications');
 const { describeWatch, stageText } = await import('../src/shared/format');
 const { DEFAULT_SETTINGS } = await import('../src/shared/constants');
@@ -169,11 +299,19 @@ const { historyDb } = await import('../src/platform/history-db');
 const { storage: store } = await import('../src/platform/storage');
 
 const firstWatch = async () => Object.values(await store.get('watches'))[0];
+const ALL_NOTIFY: NotifyPrefs = { merged: true, promotion: true, masterMerged: true, staging: true, failures: true };
+const glWatch = (mr: GitLabMergeRequest, autoPromote: AutoPromote, notify = ALL_NOTIFY) =>
+  createWatch('gitlab', toChangeRequest(mr), { ruleId: null, notify, autoPromote });
 const titles = () => notifications.map((n) => n.title);
 
 test('feature → develop → auto promotion → master pipeline → staging', async () => {
-  await store.set('auth', { kind: 'pat', token: 't' });
+  // Pre-multi-provider installs stored a single GitLab login under `auth`.
+  local.auth = { kind: 'pat', token: 't' };
+  local.settings = { baseUrl: 'https://gitlab.com', oauthClientId: '', pollMinutes: 1 };
   await runPollTick();
+  assert.equal(local.auth, undefined, 'legacy auth key removed');
+  assert.deepEqual((await store.get('accounts')).gitlab?.auth, { kind: 'pat', token: 't' }, 'migrated to accounts.gitlab');
+  assert.equal((await store.get('accounts')).gitlab?.me?.username, 'nik');
   assert.equal((await firstWatch()).stage, 'open', 'picks up open MR from the last 7 days on first sign-in');
   await store.update('watches', (all) => {
     for (const w of Object.values(all)) w.autoPromote = 'on';
@@ -216,8 +354,9 @@ test('feature → develop → auto promotion → master pipeline → staging', a
   assert.equal(await firstWatch(), undefined, 'moved to history');
   const [done] = await historyDb.table('mrHistory').recent('by_finishedAt', 10);
   assert.equal(done.stage, 'done');
-  assert.ok(coversPipeline(done, 'g/app', 100), 'master pipeline counts as part of the MR');
-  assert.ok(!coversPipeline(done, 'g/app', 999));
+  assert.ok(coversPipeline(done, 'gitlab', 'g/app', 100), 'master pipeline counts as part of the MR');
+  assert.ok(!coversPipeline(done, 'gitlab', 'g/app', 999));
+  assert.ok(!coversPipeline(done, 'github', 'g/app', 100), 'same path on another provider is unrelated');
   assert.ok(titles().includes('✅ On staging'));
 
   await runPollTick();
@@ -252,11 +391,7 @@ test('a develop → master MR is tracked to staging but never promoted', async (
     target_branch: 'master',
     merge_commit_sha: 'm3',
   });
-  const w = createWatch(promoMr, 'g/app', {
-    ruleId: null,
-    notify: { merged: true, promotion: true, masterMerged: true, staging: true, failures: true },
-    autoPromote: 'on',
-  });
+  const w = glWatch(promoMr, 'on');
   await store.update('watches', (all) => {
     all[w.key] = w;
   });
@@ -287,12 +422,7 @@ test('manually adding an already-finished MR catches up silently and reports it'
   state.master = 'm1';
   const before = notifications.length;
 
-  const mr = mrJson(1, state.feature);
-  const w = createWatch(mr, 'g/app', {
-    ruleId: null,
-    notify: { merged: true, promotion: true, masterMerged: true, staging: true, failures: true },
-    autoPromote: 'on',
-  });
+  const w = glWatch(mrJson(1, state.feature), 'on');
   const { finished, repo } = await catchUpWatch(new GitLabClient('https://gitlab.com'), w);
 
   assert.equal(finished, true);
@@ -332,21 +462,17 @@ test('notifications record explicit severity in the feed even with system notifi
   await store.update('settings', (s) => ({ ...s, desktopNotifications: true }));
 });
 
-test('non-JSON HTTP error pages throw GitLabError instead of SyntaxError', async () => {
+test('non-JSON HTTP error pages throw ProviderError instead of SyntaxError', async () => {
   const gl = new GitLabClient('https://gitlab.com');
   await assert.rejects(
     () => gl.get('/html-502'),
-    (err: unknown) => err instanceof GitLabError && err.status === 502,
+    (err: unknown) => err instanceof ProviderError && err.status === 502,
   );
 });
 
 test('on_master status is green while pipeline runs and red if it fails, and toast defaults to bottom-right', () => {
   assert.equal(DEFAULT_SETTINGS.toastPosition, 'bottom-right');
-  const base = createWatch(mrJson(9, { state: 'merged' }), 'g/app', {
-    ruleId: null,
-    notify: { merged: true, promotion: true, masterMerged: true, staging: true, failures: true },
-    autoPromote: 'off',
-  });
+  const base = glWatch(mrJson(9, { state: 'merged' }), 'off');
   base.stage = 'on_master';
   base.pipeline = { id: 1, webUrl: 'https://gitlab.com/g/app/-/pipelines/1', status: 'running' };
   const running = stageText(base);
@@ -359,13 +485,8 @@ test('on_master status is green while pipeline runs and red if it fails, and toa
 });
 
 test('notifies for new open threads from others, ignores comments/resolved/own threads, and respects toggle', async () => {
-  const mr = mrJson(1, { state: 'opened' });
   state.feature = { iid: 1, state: 'opened', target_branch: 'develop', merge_commit_sha: null };
-  const w = createWatch(mr, 'g/app', {
-    ruleId: null,
-    notify: { merged: true, promotion: true, masterMerged: true, staging: true, failures: true },
-    autoPromote: 'off',
-  });
+  const w = glWatch(mrJson(1, { state: 'opened' }), 'off');
   await store.update('watches', (all) => {
     all[w.key] = w;
   });
@@ -421,13 +542,8 @@ test('notifies for new open threads from others, ignores comments/resolved/own t
 });
 
 test('notifies when required approvals are reached (defaults to 2 when repo has 0 required)', async () => {
-  const mr = mrJson(1, { state: 'opened' });
   state.feature = { iid: 1, state: 'opened', target_branch: 'develop', merge_commit_sha: null };
-  const w = createWatch(mr, 'g/app', {
-    ruleId: null,
-    notify: { merged: true, promotion: true, masterMerged: true, staging: true, failures: true },
-    autoPromote: 'off',
-  });
+  const w = glWatch(mrJson(1, { state: 'opened' }), 'off');
   await store.update('watches', (all) => {
     all[w.key] = w;
   });
@@ -463,4 +579,139 @@ test('notifies when required approvals are reached (defaults to 2 when repo has 
     delete all[w.key];
   });
   state.approvals = { approved: false, approvals_required: 0, approvals_left: 0, approved_by: [] };
+});
+
+
+test('GitHub: a PR is discovered, reports failing checks, threads and approval, then reaches main', async () => {
+  await store.update('accounts', (all) => {
+    all.github = { auth: { kind: 'pat', token: 'ghp_test' }, me: null, error: null, connectedAt: new Date().toISOString() };
+  });
+
+  await runPollTick();
+  const key = 'gh:acme/web!5';
+  let w = (await store.get('watches'))[key];
+  assert.ok(w, 'open PR picked up by the default rule on first GitHub sync');
+  assert.equal(w.provider, 'github');
+  assert.equal(w.stage, 'open');
+  assert.equal((await store.get('accounts')).github?.me?.username, 'nikgh');
+  assert.ok(gh.authHeaders.every((hdr) => hdr === 'Bearer ghp_test'), 'GitHub calls use a bearer token');
+  assert.ok(gh.calls.some((c) => c.includes('/search/issues') && decodeURIComponent(c).includes('author:nikgh')));
+  assert.equal((await store.get('repos'))['gh:acme/web']?.deployBranch, 'main');
+
+  gh.runs.push({ id: 501, workflow_id: 1, name: 'CI', status: 'completed', conclusion: 'failure', head_sha: 'h1', head_branch: 'feat-search', event: 'pull_request' });
+  gh.threads = [
+    { id: 'T1', isResolved: false, comments: { nodes: [{ body: 'Rename this', url: 'https://github.com/acme/web/pull/5#discussion_r1', author: { login: 'rev' } }] } },
+    { id: 'T2', isResolved: true, comments: { nodes: [{ body: 'done', url: 'x', author: { login: 'rev' } }] } },
+    { id: 'T3', isResolved: false, comments: { nodes: [{ body: 'my note', url: 'y', author: { login: 'nikgh' } }] } },
+  ];
+  gh.reviewDecision = 'APPROVED';
+  gh.reviews = [{ state: 'APPROVED', author: { login: 'rev' } }];
+
+  await runPollTick();
+  const fail = notifications.find((n) => n.title === '❌ PR checks failed');
+  assert.ok(fail, 'failed Actions run on the PR head is reported');
+  assert.match(fail.message, /acme\/web#5 · Add search\nCI run failed\./);
+  const threadNotes = notifications.filter((n) => n.title === '💬 New open thread' && n.message.includes('acme/web#5'));
+  assert.equal(threadNotes.length, 1, 'only unresolved threads from others');
+  assert.match(threadNotes[0].message, /@rev: Rename this/);
+  assert.ok(notifications.some((n) => n.title === '👍 PR approved' && /Approved by @rev/.test(n.message)));
+  w = (await store.get('watches'))[key];
+  assert.ok(w.relatedPipelines?.includes(501));
+
+  gh.pr = { ...gh.pr, state: 'closed', merged_at: '2025-01-02T00:00:00Z', merge_commit_sha: 'gm1' };
+  gh.runs.push({ id: 502, workflow_id: 2, name: 'Deploy', status: 'in_progress', conclusion: null, head_sha: 'gm1', head_branch: 'main', event: 'push' });
+  await runPollTick();
+  w = (await store.get('watches'))[key];
+  assert.equal(w.stage, 'on_master');
+  assert.equal(w.pipeline?.id, 502);
+  assert.equal(w.pipeline?.status, 'running');
+  assert.match(stageText(w, (await store.get('repos'))['gh:acme/web']).text, /On main · checks running/);
+  assert.ok(notifications.some((n) => n.title === 'Merged into main'));
+
+  gh.runs.find((r) => r.id === 502)!.status = 'completed';
+  gh.runs.find((r) => r.id === 502)!.conclusion = 'success';
+  await runPollTick();
+  assert.equal((await store.get('watches'))[key], undefined, 'finished');
+  const last = notifications.at(-1)!;
+  assert.equal(last.title, '✅ On staging');
+  assert.match(last.message, /Deploy run passed\./);
+  const [done] = await historyDb.table('mrHistory').recent('by_finishedAt', 1);
+  assert.equal(done.key, key);
+  assert.ok(coversPipeline(done, 'github', 'acme/web', 502));
+  assert.ok(coversPipeline(done, 'github', 'ACME/Web', 502), 'GitHub paths compare case-insensitively');
+});
+
+test('GitHub: watching an Actions run reports failed job names', async () => {
+  gh.runs.push({ id: 600, workflow_id: 3, name: 'E2E', status: 'in_progress', conclusion: null, head_sha: 'h9', head_branch: 'feat-x', event: 'push' });
+  const res = await watchPipeline(new GitHubClient('https://github.com'), 'acme/web', 600);
+  assert.equal(res.key, 'gh:acme/web#600');
+  assert.match(res.message, /Run is running/);
+
+  gh.runs.find((r) => r.id === 600)!.status = 'completed';
+  gh.runs.find((r) => r.id === 600)!.conclusion = 'failure';
+  await runPollTick();
+  const last = notifications.at(-1)!;
+  assert.equal(last.title, '❌ Run failed');
+  assert.match(last.message, /Failed: test/);
+  assert.match(last.message, /E2E run/);
+});
+
+test('GitHub: auto-merge uses GraphQL, merges directly when ready, and explains blocks', async () => {
+  const client = new GitHubClient('https://github.com');
+  const base = { ...(await client.changeRequest('acme/web', 5)), state: 'open' as const };
+
+  assert.deepEqual(await client.enableAutoMerge('acme/web', { ...base, mergeStatus: 'blocked' }), { kind: 'set' });
+  assert.ok(gh.calls.some((c) => c === 'POST /graphql'));
+
+  gh.autoMergeError = 'Pull request Auto merge is not allowed for this repository';
+  const off = await client.enableAutoMerge('acme/web', { ...base, mergeStatus: 'blocked' });
+  assert.equal(off.kind, 'blocked');
+  assert.match(off.kind === 'blocked' ? off.reason : '', /turned off/);
+  gh.autoMergeError = null;
+
+  assert.deepEqual(await client.enableAutoMerge('acme/web', { ...base, mergeStatus: 'dirty' }), {
+    kind: 'blocked',
+    reason: 'has merge conflicts',
+    code: 'dirty',
+  });
+  assert.deepEqual(await client.enableAutoMerge('acme/web', { ...base, mergeStatus: 'unknown' }), { kind: 'pending' });
+
+  const callsBefore = gh.calls.length;
+  assert.deepEqual(await client.enableAutoMerge('acme/web', { ...base, mergeStatus: 'clean' }), { kind: 'merged' });
+  assert.ok(gh.calls.slice(callsBefore).includes('PUT /repos/acme/web/pulls/5/merge'));
+});
+
+test('CI roll-up: failures win, then anything running, then success', () => {
+  assert.equal(rollUpStatuses(['success', 'failed', 'running']), 'failed');
+  assert.equal(rollUpStatuses(['success', 'running']), 'running');
+  assert.equal(rollUpStatuses(['success', 'skipped']), 'success');
+  assert.equal(rollUpStatuses(['skipped']), 'skipped');
+  assert.equal(rollUpStatuses(['success', 'manual']), 'manual');
+});
+
+test('parses MR, PR, pipeline and Actions run URLs to the right provider', () => {
+  const providers = hydrateSettings({}).providers;
+  assert.deepEqual(parseTarget('https://github.com/acme/web/pull/5/files', providers), {
+    provider: 'github',
+    kind: 'mr',
+    projectPath: 'acme/web',
+    id: 5,
+    origin: 'https://github.com',
+  });
+  assert.equal(parseTarget('https://github.com/acme/web/actions/runs/42/job/7', providers)?.kind, 'pipeline');
+  assert.equal(parseTarget('https://github.com/acme/web/actions/runs/42/job/7', providers)?.id, 42);
+  assert.equal(parseTarget('https://gitlab.com/g/sub/app/-/merge_requests/3', providers)?.projectPath, 'g/sub/app');
+  assert.equal(parseTarget('https://github.com/acme/web/issues/5', providers), null);
+
+  const ghe = { ...providers, github: { baseUrl: 'https://git.corp', oauthClientId: '' } };
+  assert.equal(parseTarget('https://git.corp/team/api/pull/9', ghe)?.provider, 'github');
+  assert.equal(parseTarget('https://code.example/g/app/-/pipelines/1', providers)?.provider, 'gitlab', 'unknown hosts fall back to path shape');
+});
+
+test('settings from before multi-provider support move into providers.gitlab', () => {
+  const s = hydrateSettings({ baseUrl: 'https://git.corp', oauthClientId: 'abc', pollMinutes: 3 });
+  assert.deepEqual(s.providers.gitlab, { baseUrl: 'https://git.corp', oauthClientId: 'abc' });
+  assert.equal(s.providers.github.baseUrl, 'https://github.com');
+  assert.equal(s.pollMinutes, 3);
+  assert.equal('baseUrl' in s, false);
 });

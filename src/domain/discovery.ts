@@ -1,21 +1,27 @@
-import type { GitLabClient } from '../api/gitlab';
+import type { ChangeRequest, ChangeRequestHit, ProviderClient } from '../api/provider';
 import { historyDb } from '../platform/history-db';
 import { storage } from '../platform/storage';
 import { STALE_AFTER_MS } from '../shared/constants';
-import { ruleMatches } from '../shared/rules';
-import { projectPathOf } from '../shared/target';
-import type { GitLabMergeRequest, Me, Watch } from '../shared/types';
+import { crKey } from '../shared/providers';
+import { ruleAppliesTo, ruleMatches, ruleMatchesRepo } from '../shared/rules';
+import type { Me, Watch } from '../shared/types';
 import { createWatch } from './watch-factory';
 
-export async function discoverMrs(
-  gl: GitLabClient,
-  me: Me,
-  watches: Record<string, Watch>,
-): Promise<void> {
-  const { rules: allRules, lastDiscovery } = await storage.getMany(['rules', 'lastDiscovery']);
-  const rules = allRules.filter((r) => r.enabled);
+/** GitHub search hits carry no branches, so fetch the full change request when a hit needs them. */
+async function hydrate(client: ProviderClient, hit: ChangeRequestHit): Promise<ChangeRequest> {
+  if (hit.targetBranch !== undefined && hit.webUrl && hit.title !== undefined && hit.headSha !== undefined) {
+    return hit as ChangeRequest;
+  }
+  return client.changeRequest(hit.projectId, hit.number);
+}
+
+export async function discoverMrs(client: ProviderClient, me: Me, watches: Record<string, Watch>): Promise<void> {
+  const provider = client.provider;
+  const { rules: allRules, lastDiscovery: discoveryTimes } = await storage.getMany(['rules', 'lastDiscovery']);
+  const rules = allRules.filter((r) => r.enabled && ruleAppliesTo(r, provider));
   if (!rules.length) return;
 
+  const lastDiscovery = discoveryTimes[provider];
   const seenTable = historyDb.table('seen');
   const historyTable = historyDb.table('mrHistory');
   const newlySeen: { key: string }[] = [];
@@ -32,28 +38,42 @@ export async function discoverMrs(
           ? new Date(Date.parse(lastDiscovery) - 10 * 60_000).toISOString()
           : undefined;
 
-      const queries = [
-        gl.searchMrs({ author_username: author, created_after: rule.createdAt, updated_after: since }),
-      ];
+      let hits: ChangeRequestHit[];
+      try {
+        const queries = [client.searchChangeRequests({ author, createdAfter: rule.createdAt, updatedAfter: since })];
 
-      if (!lastDiscovery) {
-        const openSince = new Date(Date.now() - STALE_AFTER_MS).toISOString();
-        queries.push(gl.searchMrs({ author_username: author, state: 'opened', updated_after: openSince }));
+        // First sync for this provider: also pick up MRs / PRs that were already open.
+        if (!lastDiscovery) {
+          const openSince = new Date(Date.now() - STALE_AFTER_MS).toISOString();
+          queries.push(client.searchChangeRequests({ author, openOnly: true, updatedAfter: openSince }));
+        }
+
+        hits = (await Promise.all(queries)).flat();
+      } catch (err) {
+        // An author name from another provider may not exist here; keep going with the rest.
+        console.warn(`[pr-tracker] ${provider} search for ${author} failed`, err);
+        continue;
       }
 
-      const merged = new Map<string, GitLabMergeRequest>();
-      for (const mr of (await Promise.all(queries)).flat()) {
-        merged.set(`${mr.project_id}!${mr.iid}`, mr);
-      }
+      const unique = new Map<string, ChangeRequestHit>();
+      for (const hit of hits) unique.set(crKey(provider, hit.projectId, hit.number), hit);
 
-      for (const [key, mr] of merged) {
-        if (mr.state === 'closed' || watches[key]) continue;
+      for (const [key, hit] of unique) {
+        if (hit.state === 'closed' || watches[key]) continue;
+        if (!ruleMatchesRepo(rule, hit.projectPath)) continue;
         if ((await seenTable.has(key)) || (await historyTable.has(key))) continue;
 
-        const path = projectPathOf(mr);
-        if (!ruleMatches(rule, mr, path)) continue;
+        let cr: ChangeRequest;
+        try {
+          cr = await hydrate(client, hit);
+        } catch (err) {
+          console.warn(`[pr-tracker] could not load ${key}`, err);
+          continue;
+        }
 
-        watches[key] = createWatch(mr, path, {
+        if (!ruleMatches(rule, cr, cr.projectPath)) continue;
+
+        watches[key] = createWatch(provider, cr, {
           ruleId: rule.id,
           notify: rule.notify,
           autoPromote: rule.autoPromote,
@@ -64,5 +84,7 @@ export async function discoverMrs(
   }
 
   await seenTable.putMany(newlySeen);
-  await storage.set('lastDiscovery', startedAt);
+  await storage.update('lastDiscovery', (all) => {
+    all[provider] = startedAt;
+  });
 }

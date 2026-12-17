@@ -1,11 +1,13 @@
+import { migrateLegacyStorage } from '../platform/accounts';
 import { extension } from '../platform/extension';
 import { bus } from '../platform/messaging';
 import { notifications } from '../platform/notifications';
-import { storage } from '../platform/storage';
+import { hydrateSettings, storage } from '../platform/storage';
 import { POLL_ALARM_NAME } from '../shared/constants';
 import { refreshBadge } from './badge';
-import { syncSelfHostedContentScript } from './content-scripts';
+import { syncProviderContentScripts } from './content-scripts';
 import { createMessageHandlers, runLockedTick } from './handlers';
+import { stateLock } from './lock';
 
 async function schedulePollAlarm(): Promise<void> {
   const { pollMinutes } = await storage.get('settings');
@@ -14,6 +16,8 @@ async function schedulePollAlarm(): Promise<void> {
 
 const handlers = createMessageHandlers();
 bus.register(handlers);
+
+void stateLock.run(migrateLegacyStorage).then(refreshBadge);
 
 extension.onAlarm(POLL_ALARM_NAME, () => {
   void runLockedTick();
@@ -38,21 +42,14 @@ notifications.onClosed(() => undefined);
 
 storage.onChanged((changes) => {
   if (changes.settings) {
-    const before = changes.settings.oldValue;
-    const after = changes.settings.newValue;
+    const before = hydrateSettings(changes.settings.oldValue);
+    const after = hydrateSettings(changes.settings.newValue);
 
-    if (before?.pollMinutes !== after?.pollMinutes) void schedulePollAlarm();
-    if (before?.baseUrl !== after?.baseUrl) void syncSelfHostedContentScript();
+    if (before.pollMinutes !== after.pollMinutes) void schedulePollAlarm();
+    if (JSON.stringify(before.providers) !== JSON.stringify(after.providers)) void syncProviderContentScripts();
   }
 
-  if (
-    changes.watches ||
-    changes.pipelineWatches ||
-    changes.feed ||
-    changes.auth ||
-    changes.authError ||
-    changes.settings
-  ) {
+  if (changes.watches || changes.pipelineWatches || changes.feed || changes.accounts || changes.settings) {
     void refreshBadge();
   }
 });
@@ -60,9 +57,13 @@ storage.onChanged((changes) => {
 extension.onInstalled((reason) => {
   void schedulePollAlarm();
   void refreshBadge();
-  void syncSelfHostedContentScript();
+  void syncProviderContentScripts();
 
   if (reason === 'install') extension.openOptions();
+});
+
+extension.onPermissionsAdded(() => {
+  void syncProviderContentScripts();
 });
 
 extension.onStartup(() => {

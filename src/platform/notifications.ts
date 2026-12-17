@@ -1,4 +1,5 @@
 import { FEED_LIMIT } from '../shared/constants';
+import { crRef, PROVIDER_META, pipelineLabel, providerOf, type ProviderId } from '../shared/providers';
 import type { FeedItem, NotifyPrefs, NotifySeverity, PipelineWatch, Watch } from '../shared/types';
 import { session, type PendingNotification } from './session';
 import { storage } from './storage';
@@ -10,6 +11,7 @@ export interface NotificationPayload {
   message: string;
   url: string;
   severity: NotifySeverity;
+  provider?: ProviderId;
   promoteKey?: string;
 }
 
@@ -38,11 +40,13 @@ export class NotificationService {
     if (watch.muted) return;
     if (kind !== 'threads' && kind !== 'approvals' && !watch.notify[kind]) return;
 
+    const provider = providerOf(watch);
     await this.show({
       title,
-      message: `${watch.projectPath}!${watch.iid} · ${watch.title}\n${message}`,
+      message: `${crRef(provider, watch.projectPath, watch.iid)} · ${watch.title}\n${message}`,
       url,
       severity: opts.severity ?? (kind === 'failures' ? 'error' : kind === 'staging' ? 'success' : 'info'),
+      provider,
       promoteKey: opts.promoteButton ? watch.key : undefined,
     });
   }
@@ -59,11 +63,17 @@ export class NotificationService {
     watch.sent.push(dedupeKey);
     if (watch.muted) return;
 
+    const provider = providerOf(watch);
+    const what =
+      provider === 'gitlab'
+        ? `#${watch.pipelineId}`
+        : `· ${watch.label ?? pipelineLabel(provider, { id: watch.pipelineId })} #${watch.pipelineId}`;
     await this.show({
       title,
-      message: `${watch.projectPath} · ${watch.ref} #${watch.pipelineId}\n${message}`,
+      message: `${watch.projectPath} · ${watch.ref} ${what}\n${message}`,
       url: watch.webUrl,
       severity,
+      provider,
     });
   }
 
@@ -75,6 +85,7 @@ export class NotificationService {
       message: payload.message,
       url: payload.url,
       severity: payload.severity,
+      provider: payload.provider,
       promoteKey: payload.promoteKey,
       at: new Date().toISOString(),
       read: false,
@@ -93,7 +104,9 @@ export class NotificationService {
       message: payload.message,
       priority: 2,
       requireInteraction: payload.severity === 'success' || payload.severity === 'error',
-      buttons: payload.promoteKey ? [{ title: 'Promote now' }, { title: 'Open MR' }] : undefined,
+      buttons: payload.promoteKey
+        ? [{ title: 'Promote now' }, { title: `Open ${PROVIDER_META[payload.provider ?? 'gitlab'].cr}` }]
+        : undefined,
     });
   }
 

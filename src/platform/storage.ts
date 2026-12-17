@@ -1,5 +1,6 @@
 import { DEFAULT_SETTINGS } from '../shared/constants';
-import type { Auth, FeedItem, Me, PipelineWatch, RepoConfig, Rule, Settings, Watch } from '../shared/types';
+import { PROVIDERS, type ProviderId } from '../shared/providers';
+import type { Accounts, FeedItem, PipelineWatch, RepoConfig, Rule, Settings, Watch } from '../shared/types';
 
 export type StorageChanges<S> = {
   [K in keyof S]?: { oldValue?: S[K]; newValue?: S[K] };
@@ -72,17 +73,37 @@ export class ChromeStorage<S extends { [K in keyof S]: unknown }> {
   }
 }
 
+type LegacySettings = Partial<Settings> & { baseUrl?: string; oauthClientId?: string };
+
+/** Fills defaults and lifts the pre-multi-provider `baseUrl` / `oauthClientId` into `providers.gitlab`. */
+export function hydrateSettings(raw: unknown): Settings {
+  const { baseUrl, oauthClientId, providers, ...rest } = (raw ?? {}) as LegacySettings;
+  const legacyGitLab = {
+    ...(baseUrl !== undefined ? { baseUrl } : {}),
+    ...(oauthClientId !== undefined ? { oauthClientId } : {}),
+  };
+
+  const merged = {} as Settings['providers'];
+  for (const id of PROVIDERS) {
+    merged[id] = {
+      ...DEFAULT_SETTINGS.providers[id],
+      ...(id === 'gitlab' ? legacyGitLab : {}),
+      ...providers?.[id],
+    };
+  }
+
+  return { ...DEFAULT_SETTINGS, ...rest, providers: merged };
+}
+
 export interface StorageSchema {
   settings: Settings;
-  auth: Auth | null;
-  me: Me | null;
+  accounts: Accounts;
   rules: Rule[];
   repos: Record<string, RepoConfig>;
   watches: Record<string, Watch>;
   pipelineWatches: Record<string, PipelineWatch>;
   feed: FeedItem[];
-  lastDiscovery: string | null;
-  authError: string | null;
+  lastDiscovery: Partial<Record<ProviderId, string>>;
   uiCollapsed: boolean;
   historyRevision: number;
 }
@@ -93,19 +114,23 @@ export const storage = new ChromeStorage<StorageSchema>(
   'local',
   {
     settings: DEFAULT_SETTINGS,
-    auth: null,
-    me: null,
+    accounts: {},
     rules: [],
     repos: {},
     watches: {},
     pipelineWatches: {},
     feed: [],
-    lastDiscovery: null,
-    authError: null,
+    lastDiscovery: {},
     uiCollapsed: false,
     historyRevision: 0,
   },
   {
-    settings: (raw) => ({ ...DEFAULT_SETTINGS, ...(raw as Partial<Settings>) }),
+    settings: hydrateSettings,
+    accounts: (raw) => (raw ?? {}) as Accounts,
+    lastDiscovery: (raw) => {
+      // Before multi-provider support this was a single GitLab timestamp.
+      if (typeof raw === 'string') return { gitlab: raw };
+      return (raw ?? {}) as Partial<Record<ProviderId, string>>;
+    },
   },
 );

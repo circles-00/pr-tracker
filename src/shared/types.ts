@@ -1,3 +1,7 @@
+import type { ProjectId, ProviderId } from './providers';
+
+export type { ProjectId, ProviderId };
+
 export type AutoPromote = 'off' | 'ask' | 'on';
 
 export type ToastPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
@@ -19,13 +23,16 @@ export interface Rule {
   authors: string[];
   repos: string[];
   targetBranches: string[];
+  /** Providers this rule applies to; missing or empty means all connected providers. */
+  providers?: ProviderId[];
   notify: NotifyPrefs;
   autoPromote: AutoPromote;
   createdAt: string;
 }
 
 export interface RepoConfig {
-  projectId: number;
+  provider?: ProviderId;
+  projectId: ProjectId;
   path: string;
   deployBranch: string;
   promotion: { from: string; to: string } | null;
@@ -53,6 +60,7 @@ export interface WatchPipeline {
   id: number;
   webUrl: string;
   status: string;
+  label?: string;
 }
 
 export interface WatchLogEntry {
@@ -62,7 +70,8 @@ export interface WatchLogEntry {
 
 export interface Watch {
   key: string;
-  projectId: number;
+  provider?: ProviderId;
+  projectId: ProjectId;
   projectPath: string;
   iid: number;
   title: string;
@@ -91,9 +100,11 @@ export interface Watch {
 
 export interface PipelineWatch {
   key: string;
-  projectId: number;
+  provider?: ProviderId;
+  projectId: ProjectId;
   projectPath: string;
   pipelineId: number;
+  label?: string;
   ref: string;
   sha: string;
   title: string;
@@ -107,9 +118,13 @@ export interface PipelineWatch {
   finishedAt?: string;
 }
 
-export interface Settings {
+export interface ProviderSettings {
   baseUrl: string;
   oauthClientId: string;
+}
+
+export interface Settings {
+  providers: Record<ProviderId, ProviderSettings>;
   pollMinutes: number;
   paused: boolean;
   desktopNotifications: boolean;
@@ -125,13 +140,14 @@ export interface FeedItem {
   message: string;
   url: string;
   severity: NotifySeverity;
+  provider?: ProviderId;
   promoteKey?: string;
   at: string;
   read: boolean;
 }
 
 export type Auth =
-  | { kind: 'oauth'; accessToken: string; refreshToken: string; expiresAt: number }
+  | { kind: 'oauth'; accessToken: string; refreshToken?: string; expiresAt?: number }
   | { kind: 'pat'; token: string };
 
 export interface Me {
@@ -140,6 +156,15 @@ export interface Me {
   name: string;
   avatarUrl: string;
 }
+
+export interface Account {
+  auth: Auth;
+  me: Me | null;
+  error: string | null;
+  connectedAt: string;
+}
+
+export type Accounts = Partial<Record<ProviderId, Account>>;
 
 export interface AddResult {
   key: string;

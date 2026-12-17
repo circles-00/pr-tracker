@@ -1,5 +1,6 @@
 import { DEFAULT_NOTIFY } from './constants';
-import type { GitLabMergeRequest, Rule } from './types';
+import type { ProviderId } from './providers';
+import type { Rule } from './types';
 
 export function globToRegex(glob: string): RegExp {
   const escaped = glob
@@ -11,21 +12,23 @@ export function globToRegex(glob: string): RegExp {
   return new RegExp(`^${escaped}$`, 'i');
 }
 
-export function ruleMatches(rule: Rule, mr: Pick<GitLabMergeRequest, 'target_branch'>, path: string): boolean {
-  const repos = rule.repos.filter((r) => r.trim());
-  if (repos.length > 0 && !repos.some((g) => globToRegex(g).test(path))) {
-    return false;
-  }
-
-  const targets = rule.targetBranches.filter((t) => t.trim());
-  if (targets.length > 0 && !targets.includes(mr.target_branch)) {
-    return false;
-  }
-
-  return true;
+export function ruleAppliesTo(rule: Rule, provider: ProviderId): boolean {
+  return !rule.providers?.length || rule.providers.includes(provider);
 }
 
-export function createDefaultRule(name = 'All my MRs'): Rule {
+export function ruleMatchesRepo(rule: Rule, path: string): boolean {
+  const repos = rule.repos.filter((r) => r.trim());
+  return repos.length === 0 || repos.some((g) => globToRegex(g).test(path));
+}
+
+export function ruleMatches(rule: Rule, cr: { targetBranch: string }, path: string): boolean {
+  if (!ruleMatchesRepo(rule, path)) return false;
+
+  const targets = rule.targetBranches.filter((t) => t.trim());
+  return targets.length === 0 || targets.includes(cr.targetBranch);
+}
+
+export function createDefaultRule(name = 'All my MRs & PRs'): Rule {
   return {
     id: crypto.randomUUID(),
     name,

@@ -1,20 +1,23 @@
-import type { AutoPromote, GitLabMergeRequest, NotifyPrefs, Watch } from '../shared/types';
+import type { ChangeRequest, Pipeline } from '../api/provider';
+import { crKey, type ProviderId } from '../shared/providers';
+import type { AutoPromote, NotifyPrefs, Watch } from '../shared/types';
 
 export function createWatch(
-  mr: GitLabMergeRequest,
-  projectPath: string,
+  provider: ProviderId,
+  cr: ChangeRequest,
   opts: { ruleId: string | null; notify: NotifyPrefs; autoPromote: AutoPromote },
 ): Watch {
   const timestamp = new Date().toISOString();
   return {
-    key: `${mr.project_id}!${mr.iid}`,
-    projectId: mr.project_id,
-    projectPath,
-    iid: mr.iid,
-    title: mr.title,
-    webUrl: mr.web_url,
-    sourceBranch: mr.source_branch,
-    targetBranch: mr.target_branch,
+    key: crKey(provider, cr.projectId, cr.number),
+    provider,
+    projectId: cr.projectId,
+    projectPath: cr.projectPath,
+    iid: cr.number,
+    title: cr.title,
+    webUrl: cr.webUrl,
+    sourceBranch: cr.sourceBranch,
+    targetBranch: cr.targetBranch,
     ruleId: opts.ruleId,
     notify: { ...opts.notify },
     autoPromote: opts.autoPromote,
@@ -27,10 +30,11 @@ export function createWatch(
   };
 }
 
-export function relatePipeline(watch: Watch, pipelineId?: number): void {
-  if (!pipelineId) return;
+export function relatePipeline(watch: Watch, pipeline?: Pick<Pipeline, 'id' | 'memberIds'> | null): void {
+  if (!pipeline) return;
   watch.relatedPipelines ??= [];
-  if (!watch.relatedPipelines.includes(pipelineId)) {
-    watch.relatedPipelines.push(pipelineId);
+
+  for (const id of [pipeline.id, ...(pipeline.memberIds ?? [])]) {
+    if (!watch.relatedPipelines.includes(id)) watch.relatedPipelines.push(id);
   }
 }

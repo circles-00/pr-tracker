@@ -37,8 +37,13 @@ export class ExtensionApi {
     });
   }
 
-  openOptions(): void {
-    chrome.runtime.openOptionsPage();
+  openOptions(hash?: string): void {
+    if (!hash) {
+      chrome.runtime.openOptionsPage();
+      return;
+    }
+
+    void chrome.tabs.create({ url: chrome.runtime.getURL(`options.html#${hash}`) });
   }
 
   async openTab(url: string): Promise<void> {
@@ -87,15 +92,23 @@ export class ExtensionApi {
     return chrome.permissions.contains({ origins: [`${origin}/*`] });
   }
 
-  requestOriginPermission(origin: string): Promise<boolean> {
-    return chrome.permissions.request({ origins: [`${origin}/*`] });
+  /** Must be the first await inside a click handler: Chrome only prompts during a user gesture. */
+  requestOriginPermissions(origins: string[]): Promise<boolean> {
+    if (!origins.length) return Promise.resolve(true);
+    return chrome.permissions.request({ origins: origins.map((o) => `${o}/*`) });
+  }
+
+  onPermissionsAdded(listener: () => void): void {
+    chrome.permissions.onAdded.addListener(() => listener());
+  }
+
+  async unregisterContentScript(id: string): Promise<void> {
+    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [id] });
+    if (existing.length > 0) await chrome.scripting.unregisterContentScripts({ ids: [id] });
   }
 
   async syncContentScript(id: string, origin: string | null, js: string[]): Promise<void> {
-    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [id] });
-    if (existing.length > 0) {
-      await chrome.scripting.unregisterContentScripts({ ids: [id] });
-    }
+    await this.unregisterContentScript(id);
 
     if (!origin || !(await this.hasOriginPermission(origin))) return;
 

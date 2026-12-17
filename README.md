@@ -1,6 +1,6 @@
 # PR Tracker
 
-Chrome extension for tracking GitLab merge requests from merge to staging, with optional automatic branch promotion and pipeline notifications.
+Chrome extension for tracking GitLab merge requests and GitHub pull requests from merge to staging, with optional automatic branch promotion and pipeline / Actions notifications. Connect GitLab, GitHub, or both (one account per provider).
 
 ## Why
 
@@ -12,25 +12,26 @@ PR Tracker follows each MR through every stage in the background and notifies yo
 
 ## Screenshots
 
-| Active watches & notifications | History |
+| GitLab + GitHub, side by side | History |
 | :---: | :---: |
-| ![PR Tracker Popup](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/popup.png) | ![PR Tracker History](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/popup-history.png) |
+| ![Popup with GitLab and GitHub watches](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/popup.png) | ![History across providers](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/popup-history.png) |
 
-| In-page MR watch button | In-page pipeline watch button |
+| Accounts & rules | Connect GitHub with a token |
 | :---: | :---: |
-| ![Watch MR button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-mr-button.png) | ![Watch pipeline button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-pipeline-button.png) |
+| ![Settings: accounts and rules](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/options.png) | ![Connect GitHub panel](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/connect.png) |
 
-| Settings | Connect GitLab |
+| Connect GitHub with a device code | In-page buttons (GitLab, then GitHub) |
 | :---: | :---: |
-| ![PR Tracker Settings](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/options.png) | ![PR Tracker Connect](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/connect.png) |
+| ![GitHub device-code sign-in](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/connect-github-device.png) | ![Watch MR button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-mr-button.png) ![Watch pipeline button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-pipeline-button.png) <br><br> ![Watch PR button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-pr-button-github.png) ![Watch run button](https://raw.githubusercontent.com/circles-00/pr-tracker/main/docs/screenshots/watch-run-button-github.png) |
 
 ## Features
 
-- **End-to-end MR tracking:** Follows MRs through `open` -> `develop` -> `promotion MR` -> `master/main` -> `staging` (or directly `open` -> `master/main` -> `staging` for repos without a promotion branch).
+- **GitLab and GitHub:** Connect one account per provider, or both at once. MRs and PRs, pipelines and Actions runs share one popup, feed and set of rules.
+- **End-to-end MR / PR tracking:** Follows MRs through `open` -> `develop` -> `promotion MR` -> `master/main` -> `staging` (or directly `open` -> `master/main` -> `staging` for repos without a promotion branch).
 - **Optional auto-promotion:** Configure per rule or per MR to either just watch (`off`), prompt you with a "Promote now" button (`ask`), or automatically open the `develop -> master` MR and enable auto-merge (`on`). Source branches are never deleted.
-- **Standalone pipeline tracking:** Watch any individual GitLab pipeline and get notified when it passes, fails (with failed job names), is canceled, or waits on a manual job.
-- **Rules:** Automatically pick up new MRs by author (`me` or specific usernames), repository glob patterns, and target branches.
-- **Notifications:** Desktop notifications, customizable in-page toasts on GitLab tabs (configurable corner in Settings), and an unread notification feed in the popup.
+- **Standalone pipeline tracking:** Watch any individual GitLab pipeline or GitHub Actions run and get notified when it passes, fails (with failed job names), is canceled, or waits on a manual job.
+- **Rules:** Automatically pick up new MRs and PRs by provider, author (`me` or specific usernames), repository glob patterns, and target branches.
+- **Notifications:** Desktop notifications, customizable in-page toasts on GitLab and GitHub tabs (configurable corner in Settings), and an unread notification feed in the popup.
 - **Repository auto-detection:** Automatically detects `develop` + `master`/`main` branch layouts on first watch, with manual overrides in Settings.
 - **Local storage:** Active watches and settings live in `chrome.storage.local`; completed history and seen records are stored in IndexedDB.
 
@@ -46,6 +47,15 @@ npm run build
 1. Open `chrome://extensions`.
 2. Enable **Developer mode**.
 3. Click **Load unpacked** and select the `dist/` directory.
+
+## Connect GitHub
+
+Open **Settings → Accounts** and click **Connect GitHub** (or the button in the popup). Chrome asks for access to `github.com` the first time; GitHub Enterprise Server works too — expand **Server** in the connect panel.
+
+- **Access token (fastest):** click **Create token on GitHub** — the form opens with the `repo` and `read:user` scopes ticked. After you click *Generate token*, a **Use token** banner appears on the page. Fine-grained tokens work too if they grant Pull requests (read & write), Contents, Actions and Commit statuses (read).
+- **OAuth app (device code):** create an OAuth app at `https://github.com/settings/applications/new`, tick **Enable Device Flow**, paste its **Client ID** and click **Sign in with GitHub**. Approve the one-time code on GitHub; no client secret needed.
+
+On GitHub, a PR's "pipeline" is the roll-up of all Actions runs for a commit (falling back to commit checks and statuses). Promotion PRs are merged with a merge commit, via GitHub auto-merge when the repo allows it. Repos with no CI at all are marked shipped 30 minutes after reaching the deploy branch.
 
 ## Connect GitLab
 
@@ -68,7 +78,8 @@ Open the extension's **Settings** page (opens automatically on install, or via t
 ## Usage
 
 - **Automatic tracking:** On first sign-in, a default `"All my MRs"` rule is created. Adjust or add rules in Settings.
-- **Manual tracking:** Use the floating watch button on any GitLab MR or pipeline page, or paste an MR/pipeline URL in the popup.
+- **Manual tracking:** Use the floating watch button on any GitLab MR / pipeline page or GitHub PR / Actions run page, or paste the URL in the popup.
+- **Rules per provider:** Each rule can target GitLab, GitHub, or both. `me` resolves to your username on each provider.
 - **Notifications & toasts:** Toggle system notifications, in-page GitLab toasts, and toast corner position (`Bottom right`, `Bottom left`, `Top right`, `Top left`) in Settings.
 
 Polling runs via `chrome.alarms` while Chrome is open and catches up automatically when Chrome restarts.

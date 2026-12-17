@@ -96,12 +96,12 @@ export async function renderGeneral(container: HTMLElement): Promise<void> {
         'div',
         { class: 'field' },
         h('label', {}, 'Notifications'),
-        h('div', { class: 'field-checks' }, toggle('desktopNotifications', 'System'), toggle('pageToasts', 'Page toasts')),
+        h('div', { class: 'field-checks' }, toggle('desktopNotifications', 'System'), toggle('pageToasts', 'Toasts on GitLab & GitHub')),
       ),
       h(
         'div',
         { class: 'field' },
-        h('label', {}, 'MR activity'),
+        h('label', {}, 'MR / PR activity'),
         h(
           'div',
           { class: 'field-checks' },

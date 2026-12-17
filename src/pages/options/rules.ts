@@ -1,13 +1,15 @@
 import { bus } from '../../platform/messaging';
 import { storage } from '../../platform/storage';
-import { createDefaultRule } from '../../shared/rules';
-import type { AutoPromote, NotifyPrefs, Rule } from '../../shared/types';
+import { PROVIDER_META, PROVIDERS, type ProviderId } from '../../shared/providers';
+import { createDefaultRule, ruleAppliesTo } from '../../shared/rules';
+import type { Accounts, AutoPromote, NotifyPrefs, Rule } from '../../shared/types';
 import { h } from '../shared/dom';
+import { providerLogo } from '../shared/logos';
 import { flashSaved } from './flash';
 
 const NOTIFY_LABELS: [keyof NotifyPrefs, string][] = [
   ['merged', 'Merged into promotion branch'],
-  ['promotion', 'Promotion MR opened / auto-merge on'],
+  ['promotion', 'Promotion MR / PR opened, auto-merge on'],
   ['masterMerged', 'Merged into deploy branch'],
   ['staging', '✅ On staging'],
   ['failures', '❌ Failures / blocked'],
@@ -16,7 +18,7 @@ const NOTIFY_LABELS: [keyof NotifyPrefs, string][] = [
 const PROMOTE_LABELS: Record<AutoPromote, string> = {
   off: 'Off: just watch',
   ask: 'Ask: notification with “Promote now”',
-  on: 'On: open promotion MR and set auto-merge',
+  on: 'On: open promotion MR / PR and set auto-merge',
 };
 
 function splitList(value: string): string[] {
@@ -26,10 +28,41 @@ function splitList(value: string): string[] {
     .filter(Boolean);
 }
 
-function ruleCard(rule: Rule): HTMLElement {
+function providerChips(rule: Rule, accounts: Accounts): { el: HTMLElement; read: () => ProviderId[] | null } {
+  const inputs = new Map<ProviderId, HTMLInputElement>();
+
+  const chips = PROVIDERS.map((p) => {
+    const input = h('input', { type: 'checkbox', checked: ruleAppliesTo(rule, p) });
+    inputs.set(p, input);
+
+    return h(
+      'label',
+      {
+        class: `chip${accounts[p] ? '' : ' chip-off'}`,
+        title: accounts[p] ? '' : `${PROVIDER_META[p].name} is not connected yet; the rule starts applying once it is.`,
+      },
+      input,
+      providerLogo(p),
+      PROVIDER_META[p].name,
+    );
+  });
+
+  return {
+    el: h('div', { class: 'chips' }, chips),
+    read: () => {
+      const picked = PROVIDERS.filter((p) => inputs.get(p)!.checked);
+      if (!picked.length) return null;
+      // Every provider ticked is stored as "all", so providers added later are included too.
+      return picked.length === PROVIDERS.length ? [] : picked;
+    },
+  };
+}
+
+function ruleCard(rule: Rule, accounts: Accounts): HTMLElement {
   const nameInput = h('input', { type: 'text', value: rule.name });
   const authorsInput = h('input', { type: 'text', value: rule.authors.join(', '), placeholder: 'me, someone' });
-  const reposInput = h('input', { type: 'text', value: rule.repos.join(', '), placeholder: '*  or  my-group/*, my-group/app' });
+  const reposInput = h('input', { type: 'text', value: rule.repos.join(', '), placeholder: '*  or  my-group/*, owner/repo' });
+  const providers = providerChips(rule, accounts);
   const targetsInput = h('input', { type: 'text', value: rule.targetBranches.join(', '), placeholder: 'any' });
   const enabledInput = h('input', { type: 'checkbox', checked: rule.enabled });
 
@@ -52,8 +85,15 @@ function ruleCard(rule: Rule): HTMLElement {
   const actionsEl = h('div', { class: 'row' });
 
   const save = async () => {
+    const picked = providers.read();
+    if (!picked) {
+      flashSaved(actionsEl, 'Pick at least one provider');
+      return;
+    }
+
     const updated: Rule = {
       ...rule,
+      providers: picked.length ? picked : undefined,
       name: nameInput.value.trim() || 'Rule',
       enabled: enabledInput.checked,
       authors: splitList(authorsInput.value),
@@ -82,6 +122,7 @@ function ruleCard(rule: Rule): HTMLElement {
     'div',
     { class: 'card stack' },
     h('div', { class: 'row' }, h('label', { class: 'check' }, enabledInput, 'Enabled'), nameInput),
+    h('div', { class: 'field' }, h('label', {}, 'Providers'), providers.el),
     h('div', { class: 'field' }, h('label', {}, 'Authors'), authorsInput),
     h('div', { class: 'field' }, h('label', {}, 'Repos (globs)'), reposInput),
     h('div', { class: 'field' }, h('label', {}, 'Target branches'), targetsInput),
@@ -95,14 +136,14 @@ function ruleCard(rule: Rule): HTMLElement {
     h(
       'div',
       { class: 'small muted' },
-      `Watches open MRs from the last 7 days and any created after ${new Date(rule.createdAt).toLocaleString()}.`,
+      `Watches open MRs / PRs from the last 7 days and any created after ${new Date(rule.createdAt).toLocaleString()}.`,
     ),
     actionsEl,
   );
 }
 
 export async function renderRules(container: HTMLElement): Promise<void> {
-  const rules = await storage.get('rules');
+  const { rules, accounts } = await storage.getMany(['rules', 'accounts']);
 
   container.replaceChildren(
     h(
@@ -115,9 +156,13 @@ export async function renderRules(container: HTMLElement): Promise<void> {
         '+ Add rule',
       ),
     ),
-    h('div', { class: 'small muted' }, 'MRs matching any enabled rule are watched automatically. “me” means the signed-in account.'),
+    h(
+      'div',
+      { class: 'small muted' },
+      'MRs and PRs matching any enabled rule are watched automatically. “me” means your account on each provider.',
+    ),
     ...(rules.length
-      ? rules.map(ruleCard)
-      : [h('div', { class: 'muted' }, 'No rules. You can still watch MRs from the 🔔 button on GitLab.')]),
+      ? rules.map((rule) => ruleCard(rule, accounts))
+      : [h('div', { class: 'muted' }, 'No rules. You can still watch MRs and PRs from the 🔔 button on GitLab or GitHub.')]),
   );
 }

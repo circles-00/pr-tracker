@@ -1,8 +1,11 @@
+import type { DeviceFlowStart } from '../api/auth';
+import type { ProviderId } from './providers';
 import type { Target } from './target';
 import type {
   AddResult,
   Me,
   PipelineWatch,
+  ProviderSettings,
   RepoConfig,
   Rule,
   Settings,
@@ -10,27 +13,33 @@ import type {
   WatchPatch,
 } from './types';
 
+export type DevicePollResponse = { status: 'pending' | 'slow_down' } | { status: 'done'; me: Me };
+
 export interface MessageMap {
   status: { req: { target: Target }; res: Watch | PipelineWatch | null };
   watch: { req: { target: Target }; res: AddResult };
   unwatch: { req: { key: string }; res: void };
   promote: { req: { key: string }; res: boolean };
   readFeed: { req: { ids?: string[] }; res: void };
-  isExpectingToken: { req: Record<never, never>; res: boolean };
-  signInToken: { req: { token: string }; res: Me };
+  isExpectingToken: { req: { provider: ProviderId }; res: boolean };
+  signInToken: { req: { provider: ProviderId; token: string }; res: Me };
   setUiCollapsed: { req: { collapsed: boolean }; res: void };
 
   mutePipeline: { req: { key: string; muted: boolean }; res: void };
   patchWatch: { req: { key: string; patch: WatchPatch }; res: void };
   tick: { req: Record<never, never>; res: void };
-  signInOAuth: { req: Record<never, never>; res: Me };
-  signOut: { req: Record<never, never>; res: void };
-  expectToken: { req: Record<never, never>; res: boolean };
-  updateSettings: { req: { patch: Partial<Settings> }; res: Settings };
+  signInGitLabOAuth: { req: Record<never, never>; res: Me };
+  githubDeviceStart: { req: Record<never, never>; res: DeviceFlowStart };
+  githubDevicePoll: { req: { deviceCode: string }; res: DevicePollResponse };
+  signOut: { req: { provider: ProviderId }; res: void };
+  expectToken: { req: { provider: ProviderId }; res: boolean };
+  updateSettings: { req: { patch: Partial<Omit<Settings, 'providers'>> }; res: Settings };
+  updateProviderSettings: { req: { provider: ProviderId; patch: Partial<ProviderSettings> }; res: Settings };
+  syncContentScripts: { req: Record<never, never>; res: void };
   saveRule: { req: { rule: Rule }; res: Rule[] };
   deleteRule: { req: { id: string }; res: Rule[] };
   saveRepo: { req: { repo: RepoConfig }; res: Record<string, RepoConfig> };
-  deleteRepo: { req: { projectId: number }; res: Record<string, RepoConfig> };
+  deleteRepo: { req: { key: string }; res: Record<string, RepoConfig> };
   getHistory: { req: { limit?: number }; res: { mrs: Watch[]; pipelines: PipelineWatch[] } };
   testToast: { req: Record<never, never>; res: void };
 }

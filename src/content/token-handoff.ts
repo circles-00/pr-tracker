@@ -1,8 +1,18 @@
 import { bus } from '../platform/messaging';
+import { PROVIDER_META, type ProviderId } from '../shared/providers';
 import { COLOR_ACCENT, COLOR_SURFACE, FONT_STACK, Z_INDEX_BASE } from './styles';
 
-const TOKEN_PAGE_RE = /\/-\/(user_settings|profile)\/personal_access_tokens/;
-const TOKEN_VALUE_RE = /^glpat-[\w.-]{20,}$/;
+const TOKEN_SPECS: Record<ProviderId, { page: RegExp; token: RegExp }> = {
+  gitlab: {
+    page: /\/-\/(user_settings|profile)\/personal_access_tokens/,
+    token: /^glpat-[\w.-]{20,}$/,
+  },
+  github: {
+    page: /^\/settings\/(tokens|personal-access-tokens)/,
+    token: /^(ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})$/,
+  },
+};
+
 const BANNER_ID = 'gitlab-reminders-token';
 
 const BANNER_TEMPLATE = `
@@ -27,10 +37,17 @@ const BANNER_TEMPLATE = `
   </div>
 `;
 
-function findNewTokenInput(): string | null {
-  for (const el of document.querySelectorAll<HTMLInputElement>('input')) {
-    const value = el.value.trim();
-    if (TOKEN_VALUE_RE.test(value)) return value;
+/** GitLab shows the new token in an input; GitHub in a <code> block and a copy button's value. */
+function findNewToken(pattern: RegExp): string | null {
+  for (const el of document.querySelectorAll<HTMLElement>('input, clipboard-copy, code, #new-oauth-token')) {
+    const candidates = [
+      el instanceof HTMLInputElement ? el.value : '',
+      el.getAttribute('value') ?? '',
+      el.tagName === 'CODE' || el.id === 'new-oauth-token' ? (el.textContent ?? '') : '',
+    ];
+
+    const hit = candidates.map((c) => c.trim()).find((c) => pattern.test(c));
+    if (hit) return hit;
   }
 
   return null;
@@ -41,11 +58,13 @@ export class TokenHandoffController {
   private banner: HTMLDivElement | null = null;
   private dismissed = false;
 
+  constructor(private readonly provider: ProviderId) {}
+
   onRouteChange(): void {
     this.stopObserving();
     this.dismissed = false;
 
-    if (!TOKEN_PAGE_RE.test(location.pathname)) return;
+    if (!TOKEN_SPECS[this.provider].page.test(location.pathname)) return;
     void this.activateIfExpected();
   }
 
@@ -61,7 +80,7 @@ export class TokenHandoffController {
   }
 
   private async activateIfExpected(): Promise<void> {
-    const expecting = await bus.send('isExpectingToken').catch(() => false);
+    const expecting = await bus.send('isExpectingToken', { provider: this.provider }).catch(() => false);
     if (!expecting || this.dismissed) return;
     if (this.tryMountBanner()) return;
 
@@ -71,6 +90,7 @@ export class TokenHandoffController {
     this.observer.observe(document.body, {
       childList: true,
       subtree: true,
+      characterData: true,
       attributes: true,
       attributeFilter: ['value'],
     });
@@ -79,7 +99,7 @@ export class TokenHandoffController {
   private tryMountBanner(): boolean {
     if (this.dismissed || document.getElementById(BANNER_ID)) return true;
 
-    const token = findNewTokenInput();
+    const token = findNewToken(TOKEN_SPECS[this.provider].token);
     if (!token) return false;
 
     const bar = document.createElement('div');
@@ -98,8 +118,8 @@ export class TokenHandoffController {
 
     shadow.querySelector<HTMLButtonElement>('.use')!.addEventListener('click', async () => {
       try {
-        const me = await bus.send('signInToken', { token });
-        msgEl.textContent = `Signed in as @${me.username}. You can close this tab.`;
+        const me = await bus.send('signInToken', { provider: this.provider, token });
+        msgEl.textContent = `Connected ${PROVIDER_META[this.provider].name} as @${me.username}. You can close this tab.`;
         shadow.querySelectorAll('button').forEach((b) => b.remove());
         setTimeout(() => {
           bar.remove();
