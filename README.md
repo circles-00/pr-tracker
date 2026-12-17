@@ -67,15 +67,25 @@ Connect **GitLab**, **GitHub**, or both, with one account per provider. Self-hos
 
 ## Install
 
-Download the latest build from [GitHub Releases](https://github.com/circles-00/pr-tracker/releases/latest):
+### Recommended: packaged extension (.crx)
 
-1. Download `pr-tracker-v*.zip` and extract it.
+1. Download `pr-tracker-v*.crx` from the [latest release](https://github.com/circles-00/pr-tracker/releases/latest).
+2. Open `chrome://extensions` and enable **Developer mode**.
+3. Drag the `.crx` file onto the extensions page and confirm **Add extension**.
+
+Installed this way, PR Tracker keeps itself up to date from GitHub Releases. **Settings › About** can also check for a new version on demand.
+
+> **Note:** Chrome on Windows and macOS may refuse or disable extensions packaged outside the Chrome Web Store. If that happens, use the unpacked build below.
+
+### Alternative: unpacked build (.zip)
+
+1. Download `pr-tracker-v*.zip` from the [latest release](https://github.com/circles-00/pr-tracker/releases/latest) and extract it.
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder.
 
-A packaged `pr-tracker-v*.crx` is published alongside each release, and **Settings › About** can check for new versions.
+### Alternative: build from source
 
-To build from source instead (Node.js 24 or later):
+Requires Node.js 24 or later.
 
 ```sh
 npm install
