@@ -11,7 +11,7 @@ const NOTIFY_LABELS: [keyof NotifyPrefs, string][] = [
   ['merged', 'Merged into promotion branch'],
   ['promotion', 'Promotion MR / PR opened, auto-merge on'],
   ['masterMerged', 'Merged into deploy branch'],
-  ['staging', '✅ On staging'],
+  ['staging', '✅ Deployed'],
   ['failures', '❌ Failures / blocked'],
 ];
 
@@ -27,6 +27,9 @@ function splitList(value: string): string[] {
     .map((s) => s.trim())
     .filter(Boolean);
 }
+
+/** Last detection result per rule, shown under its target branches until the page reloads. */
+const detectHints = new Map<string, string>();
 
 function providerChips(rule: Rule, accounts: Accounts): { el: HTMLElement; read: () => ProviderId[] | null } {
   const inputs = new Map<ProviderId, HTMLInputElement>();
@@ -63,7 +66,40 @@ function ruleCard(rule: Rule, accounts: Accounts): HTMLElement {
   const authorsInput = h('input', { type: 'text', value: rule.authors.join(', '), placeholder: 'me, someone' });
   const reposInput = h('input', { type: 'text', value: rule.repos.join(', '), placeholder: '*  or  my-group/*, owner/repo' });
   const providers = providerChips(rule, accounts);
-  const targetsInput = h('input', { type: 'text', value: rule.targetBranches.join(', '), placeholder: 'any' });
+  const targetsInput = h('input', { type: 'text', value: rule.targetBranches.join(', '), placeholder: 'any branch' });
+  const targetsHint = h('div', { class: 'small muted detect-hint' }, detectHints.get(rule.id) ?? '');
+  const detectBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'small',
+      title: 'Re-detect from your recent MRs / PRs and apply',
+      onclick: async () => {
+        detectBtn.disabled = true;
+        detectBtn.textContent = '↻ Detecting…';
+        targetsHint.textContent = 'Looking at your recent MRs / PRs…';
+
+        try {
+          const stats = await bus.send('detectTargetBranches', { providers: rule.providers ?? [] });
+          if (!stats.sample) {
+            targetsHint.textContent = 'No recent MRs / PRs found, so nothing changed.';
+            return;
+          }
+
+          const breakdown = stats.ranked.slice(0, 5).map((r) => `${r.branch} ×${r.count}`).join(' · ');
+          // Kept outside the card: saving re-renders the rules list.
+          detectHints.set(rule.id, `Detected from your last ${stats.sample} MRs / PRs: ${breakdown}`);
+          await bus.send('saveRule', { rule: { ...rule, targetBranches: stats.suggested } });
+        } catch (err) {
+          targetsHint.textContent = err instanceof Error ? err.message : String(err);
+        } finally {
+          detectBtn.disabled = false;
+          detectBtn.textContent = '↻ Refresh';
+        }
+      },
+    },
+    '↻ Refresh',
+  );
   const enabledInput = h('input', { type: 'checkbox', checked: rule.enabled });
 
   const promoteSelect = h(
@@ -125,7 +161,12 @@ function ruleCard(rule: Rule, accounts: Accounts): HTMLElement {
     h('div', { class: 'field' }, h('label', {}, 'Providers'), providers.el),
     h('div', { class: 'field' }, h('label', {}, 'Authors'), authorsInput),
     h('div', { class: 'field' }, h('label', {}, 'Repos (globs)'), reposInput),
-    h('div', { class: 'field' }, h('label', {}, 'Target branches'), targetsInput),
+    h(
+      'div',
+      { class: 'field' },
+      h('label', {}, 'Target branches'),
+      h('div', { class: 'stack-tight' }, h('div', { class: 'row' }, targetsInput, detectBtn), targetsHint),
+    ),
     h('div', { class: 'field' }, h('label', {}, 'Auto-promote'), promoteSelect),
     h(
       'div',
@@ -152,7 +193,14 @@ export async function renderRules(container: HTMLElement): Promise<void> {
       h('h2', { class: 'grow section-heading' }, 'Rules'),
       h(
         'button',
-        { type: 'button', onclick: () => void bus.send('saveRule', { rule: createDefaultRule('New rule') }) },
+        {
+          type: 'button',
+          onclick: async () => {
+            // New rules start from the branches you usually merge into; empty if that can't be read.
+            const stats = await bus.send('detectTargetBranches', {}).catch(() => null);
+            await bus.send('saveRule', { rule: createDefaultRule('New rule', stats?.suggested ?? []) });
+          },
+        },
         '+ Add rule',
       ),
     ),

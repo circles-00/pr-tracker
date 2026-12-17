@@ -5,10 +5,11 @@ import { connectedProviders, migrateLegacyStorage, patchAccount, setAccountError
 import { bumpHistoryRevision, historyDb } from '../platform/history-db';
 import { storage } from '../platform/storage';
 import { FINISHED_STAGES } from '../shared/constants';
-import { providerOf } from '../shared/providers';
-import { createDefaultRule } from '../shared/rules';
+import { PROVIDER_META, providerOf } from '../shared/providers';
+import { createDefaultRule, ruleAppliesTo } from '../shared/rules';
 import type { Me, Watch } from '../shared/types';
 import { discoverMrs } from './discovery';
+import { detectTargetBranches } from './target-branches';
 import { advanceWatch } from './mr-machine';
 import { tickPipelines } from './pipelines';
 
@@ -20,8 +21,13 @@ export async function ensureMe(client: ProviderClient): Promise<Me> {
   const me = await client.me();
   await patchAccount(client.provider, { me, error: null });
 
-  if (!rules.length) {
-    await storage.set('rules', [createDefaultRule()]);
+  // First connect of a provider no rule covers yet: add one for it, starting from the branches
+  // this person actually merges into there rather than an assumed master.
+  if (!rules.some((r) => ruleAppliesTo(r, client.provider))) {
+    const { suggested } = await detectTargetBranches([{ client, username: me.username }]);
+    const rule = createDefaultRule(`All my ${PROVIDER_META[client.provider].cr}s`, suggested);
+    rule.providers = [client.provider];
+    await storage.update('rules', (all) => [...all, rule]);
   }
 
   return me;

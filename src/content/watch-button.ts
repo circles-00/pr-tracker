@@ -161,7 +161,7 @@ export class WatchButtonController {
 
   private async handleMainClick(): Promise<void> {
     if (this.current?.finishedAt) {
-      const label = 'stage' in this.current ? stageLabel(this.current.stage, this.repoConfig, this.provider) : this.current.status;
+      const label = 'stage' in this.current ? stageLabel(this.current, this.repoConfig) : this.current.status;
       this.showToast(`Already watched (${label}).`);
       return;
     }
@@ -208,10 +208,10 @@ export class WatchButtonController {
       const prefix = historical ? '✓ Already watched' : '🔔 Watching';
       const ref = shortCrRef(this.provider, watch.iid);
       this.mainBtn.textContent = `${prefix} · part of ${ref}`;
-      this.mainBtn.title = `Tracked as part of ${watch.projectPath}${ref} “${watch.title}” (${stageLabel(watch.stage, this.repoConfig, this.provider)})`;
+      this.mainBtn.title = `Tracked as part of ${watch.projectPath}${ref} “${watch.title}” (${stageLabel(watch, this.repoConfig)})`;
       this.mainBtn.classList.add('on');
     } else if (this.current) {
-      const label = 'stage' in this.current ? stageLabel(this.current.stage, this.repoConfig, this.provider) : this.current.status;
+      const label = 'stage' in this.current ? stageLabel(this.current, this.repoConfig) : this.current.status;
       const prefix = historical ? '✓ Already watched' : '🔔 Watching';
       this.mainBtn.textContent = `${prefix} · ${label}`;
       this.mainBtn.title = '';
@@ -219,7 +219,7 @@ export class WatchButtonController {
     } else {
       this.mainBtn.title = '';
       const pipelineNoun = this.provider === 'github' ? 'run' : 'pipeline';
-      this.mainBtn.textContent = this.target?.kind === 'pipeline' ? `🔔 Watch ${pipelineNoun}` : '🔔 Watch until staging';
+      this.mainBtn.textContent = this.target?.kind === 'pipeline' ? `🔔 Watch ${pipelineNoun}` : '🔔 Watch until deployed';
       this.mainBtn.classList.remove('on');
     }
 

@@ -10,7 +10,7 @@ import {
   NO_CI_GRACE_MS,
   STALE_AFTER_MS,
 } from '../shared/constants';
-import { describeWatch } from '../shared/format';
+import { deployBranchOf, describeWatch } from '../shared/format';
 import { capitalize, crKey, PROVIDER_META, pipelineLabel, projectKey, providerOf, shortCrRef } from '../shared/providers';
 import { ruleAppliesTo, ruleMatches } from '../shared/rules';
 import type { AddResult, RepoConfig, Watch } from '../shared/types';
@@ -71,7 +71,7 @@ async function checkApprovals(client: ProviderClient, watch: Watch): Promise<voi
   });
 }
 
-async function finishWatch(watch: Watch, pipelineUrl: string): Promise<void> {
+async function finishWatch(watch: Watch, branch: string, pipelineUrl: string): Promise<void> {
   watch.stage = 'done';
   const label = watch.pipeline ? pipelineLabel(providerOf(watch), watch.pipeline) : 'CI';
 
@@ -79,8 +79,8 @@ async function finishWatch(watch: Watch, pipelineUrl: string): Promise<void> {
     watch,
     'staging',
     'staging',
-    '✅ On staging',
-    `${capitalize(label)} passed.`,
+    '✅ Deployed',
+    `${capitalize(label)} on ${branch} passed.`,
     pipelineUrl,
     { severity: 'success' },
   );
@@ -144,27 +144,19 @@ async function stepOpen(client: ProviderClient, watch: Watch, cfg: RepoConfig): 
     return;
   }
 
-  if (mr.targetBranch === cfg.deployBranch) {
-    watch.stage = 'on_master';
-    watch.masterSha = watch.mergeSha;
+  // Whatever branch it landed on, that branch's CI decides when it is deployed.
+  watch.stage = 'on_master';
+  watch.masterSha = watch.mergeSha;
 
-    await notifications.notifyWatch(
-      watch,
-      'masterMerged',
-      'merged',
-      `Merged into ${cfg.deployBranch}`,
-      `Waiting for the ${ci}…`,
-      watch.webUrl,
-      { severity: 'info' },
-    );
-    return;
-  }
-
-  watch.stage = 'done';
-  watch.log.push({
-    at: new Date().toISOString(),
-    text: `Merged into ${mr.targetBranch} (not a staging path, stopped tracking)`,
-  });
+  await notifications.notifyWatch(
+    watch,
+    'masterMerged',
+    'merged',
+    `Merged into ${mr.targetBranch}`,
+    `Waiting for the ${ci}…`,
+    watch.webUrl,
+    { severity: 'info' },
+  );
 }
 
 async function stepInDevelop(client: ProviderClient, watch: Watch, cfg: RepoConfig): Promise<void> {
@@ -264,7 +256,7 @@ async function stepPromotionOpen(client: ProviderClient, watch: Watch, cfg: Repo
       watch,
       'masterMerged',
       'master-merged',
-      `Merged into ${cfg.deployBranch}`,
+      `Merged into ${deployBranchOf(watch, cfg)}`,
       `${ref(mr.number)} merged, waiting for the ${ci}…`,
       mr.webUrl,
       { severity: 'info' },
@@ -348,14 +340,15 @@ async function stepOnMaster(client: ProviderClient, watch: Watch, cfg: RepoConfi
   if (!masterSha) return;
 
   const { ci } = terms(watch);
-  const pipe = await client.pipelineForCommit(watch.projectId, cfg.deployBranch, masterSha);
+  const branch = deployBranchOf(watch, cfg);
+  const pipe = await client.pipelineForCommit(watch.projectId, branch, masterSha);
 
   if (pipe) {
     watch.pipeline = { id: pipe.id, webUrl: pipe.webUrl, status: pipe.status, label: pipe.label };
     relatePipeline(watch, pipe);
 
     if (pipe.status === 'success') {
-      await finishWatch(watch, pipe.webUrl);
+      await finishWatch(watch, branch, pipe.webUrl);
       return;
     }
 
@@ -366,7 +359,7 @@ async function stepOnMaster(client: ProviderClient, watch: Watch, cfg: RepoConfi
         watch,
         'failures',
         `master-pipe-${pipe.id}-${pipe.status}`,
-        `❌ ${cfg.deployBranch} ${ci} ${pipe.status}`,
+        `❌ ${branch} ${ci} ${pipe.status}`,
         `${label} for ${shortSha(masterSha)}. Still watching in case it's retried.`,
         pipe.webUrl,
         { severity: 'error' },
@@ -376,7 +369,7 @@ async function stepOnMaster(client: ProviderClient, watch: Watch, cfg: RepoConfi
         watch,
         'failures',
         `master-pipe-${pipe.id}-manual`,
-        `⏸ ${cfg.deployBranch} ${ci} waiting`,
+        `⏸ ${branch} ${ci} waiting`,
         `${label} is waiting on a manual step.`,
         pipe.webUrl,
         { severity: 'warning' },
@@ -384,7 +377,7 @@ async function stepOnMaster(client: ProviderClient, watch: Watch, cfg: RepoConfi
     }
   }
 
-  const latestOk = await client.latestSuccessfulPipeline(watch.projectId, cfg.deployBranch);
+  const latestOk = await client.latestSuccessfulPipeline(watch.projectId, branch);
 
   if (
     latestOk &&
@@ -394,7 +387,7 @@ async function stepOnMaster(client: ProviderClient, watch: Watch, cfg: RepoConfi
   ) {
     watch.pipeline = { id: latestOk.id, webUrl: latestOk.webUrl, status: latestOk.status, label: latestOk.label };
     relatePipeline(watch, latestOk);
-    await finishWatch(watch, latestOk.webUrl);
+    await finishWatch(watch, branch, latestOk.webUrl);
     return;
   }
 
@@ -402,13 +395,13 @@ async function stepOnMaster(client: ProviderClient, watch: Watch, cfg: RepoConfi
   const since = Date.parse(watch.mergedAt ?? watch.createdAt);
   if (!pipe && !latestOk && PROVIDER_META[client.provider].finishWithoutCi && Date.now() - since > NO_CI_GRACE_MS) {
     watch.stage = 'done';
-    watch.log.push({ at: new Date().toISOString(), text: `No ${ci} ran on ${cfg.deployBranch}; marked as shipped` });
+    watch.log.push({ at: new Date().toISOString(), text: `No ${ci} ran on ${branch}; marked as deployed` });
     await notifications.notifyWatch(
       watch,
       'staging',
       'staging',
-      `✅ In ${cfg.deployBranch}`,
-      `No ${ci} reported for ${cfg.deployBranch}, so this is as far as it goes.`,
+      `✅ In ${branch}`,
+      `No ${ci} reported for ${branch}, so this is as far as it goes.`,
       watch.webUrl,
       { severity: 'success' },
     );
@@ -447,7 +440,7 @@ export async function advanceWatch(client: ProviderClient, watch: Watch): Promis
       watch.stage = 'stale';
       watch.log.push({
         at: new Date().toISOString(),
-        text: 'Gave up after 7 days without reaching staging',
+        text: 'Gave up after 7 days without being deployed',
       });
     }
   }
@@ -499,7 +492,7 @@ export async function watchMr(client: ProviderClient, projectPath: string, iid: 
   const watch = createWatch(provider, { ...mr, projectId: project.id, projectPath: project.path }, {
     ruleId: null,
     notify: matchedRule?.notify ?? DEFAULT_NOTIFY,
-    autoPromote: matchedRule?.autoPromote ?? 'ask',
+    autoPromote: matchedRule?.autoPromote ?? 'off',
   });
 
   await historyDb.table('mrHistory').delete(key);

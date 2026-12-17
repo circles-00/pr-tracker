@@ -13,8 +13,7 @@ export async function getOrDetectRepoConfig(
   if (repos[key]) return repos[key];
 
   const project = await client.project(projectId);
-  const [hasDevelop, hasMaster, hasMain] = await Promise.all([
-    client.branchExists(projectId, 'develop'),
+  const [hasMaster, hasMain] = await Promise.all([
     client.branchExists(projectId, 'master'),
     client.branchExists(projectId, 'main'),
   ]);
@@ -25,7 +24,8 @@ export async function getOrDetectRepoConfig(
     projectId,
     path,
     deployBranch,
-    promotion: hasDevelop && deployBranch !== 'develop' ? { from: 'develop', to: deployBranch } : null,
+    // Promotion (e.g. develop → master) is opt-in per repo in Settings → Repositories.
+    promotion: null,
   };
 
   await storage.update('repos', (all) => {

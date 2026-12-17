@@ -1,12 +1,12 @@
 import { bus } from '../../platform/messaging';
-import { stageText, type Tone } from '../../shared/format';
+import { deployBranchOf, isPromotionPath, stageText, type Tone } from '../../shared/format';
 import { crRef, PROVIDER_META, pipelineLabel, providerOf, shortCrRef } from '../../shared/providers';
 import type { AutoPromote, PipelineWatch, RepoConfig, Stage, Watch } from '../../shared/types';
 import { h } from '../shared/dom';
 import { providerLogo } from '../shared/logos';
 
-const STEPS_PROMO = ['Open', 'develop', 'Promotion', 'master', 'Staging'];
-const STEPS_DIRECT = ['Open', 'master', 'Staging'];
+const STEPS_PROMO = ['Open', 'develop', 'Promotion', 'master', 'Deployed'];
+const STEPS_DIRECT = ['Open', 'master', 'Deployed'];
 
 const STEP_INDEX_PROMO: Record<Stage, number> = {
   open: 0,
@@ -37,11 +37,11 @@ export const PIPELINE_TONES: Record<string, Tone> = {
 };
 
 function progressBar(watch: Watch, repo?: RepoConfig): HTMLElement {
-  const promo = repo ? Boolean(repo.promotion && watch.targetBranch === repo.promotion.from) : true;
+  const promo = isPromotionPath(watch, repo);
   const labels = promo ? STEPS_PROMO : STEPS_DIRECT;
   const idx = (promo ? STEP_INDEX_PROMO : STEP_INDEX_DIRECT)[watch.stage];
   const tone = stageText(watch, repo).tone;
-  const deployBranch = repo?.deployBranch ?? 'master';
+  const deployBranch = deployBranchOf(watch, repo);
 
   const bars = labels.map((_, i) => {
     const cls = i < idx ? 'done' : i === idx ? (tone === 'bad' ? 'bad' : 'now') : '';
@@ -68,9 +68,7 @@ export function pipelineHeading(watch: PipelineWatch): string {
 export function watchCard(watch: Watch, repo: RepoConfig | undefined, showProvider: boolean): HTMLElement {
   const provider = providerOf(watch);
   const status = stageText(watch, repo);
-  const promotable = repo
-    ? Boolean(repo.promotion && watch.targetBranch === repo.promotion.from)
-    : watch.targetBranch !== 'master' && watch.targetBranch !== 'main';
+  const promotable = Boolean(repo?.promotion && watch.targetBranch === repo.promotion.from);
   const isPromotionMr =
     Boolean(repo?.promotion) &&
     watch.sourceBranch === repo?.promotion?.from &&

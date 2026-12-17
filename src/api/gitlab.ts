@@ -18,6 +18,7 @@ import type {
   ChangeRequestHit,
   OpenThread,
   Pipeline,
+  RecentChange,
   Project,
   ProviderClient,
   SearchQuery,
@@ -109,6 +110,17 @@ export class GitLabClient extends ApiClient implements ProviderClient {
     };
     const mrs = await this.get<GitLabMergeRequest[]>('/merge_requests', query);
     return mrs.map(toChangeRequest);
+  }
+
+  async recentChangeRequests(author: string, limit: number): Promise<RecentChange[]> {
+    const mrs = await this.get<GitLabMergeRequest[]>('/merge_requests', {
+      scope: 'all',
+      author_username: author,
+      order_by: 'created_at',
+      sort: 'desc',
+      per_page: limit,
+    });
+    return mrs.map((mr) => ({ projectPath: projectPathOf(mr), targetBranch: mr.target_branch, createdAt: mr.created_at }));
   }
 
   async openChangeRequestsBetween(project: ProjectId, source: string, target: string): Promise<ChangeRequest[]> {

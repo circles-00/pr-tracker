@@ -2,6 +2,7 @@ import { auth } from '../api/auth';
 import { createClient } from '../api/clients';
 import { watchMr } from '../domain/mr-machine';
 import { watchPipeline } from '../domain/pipelines';
+import { detectTargetBranches } from '../domain/target-branches';
 import { ensureMe, runPollTick } from '../domain/tick';
 import { connectedProviders, getAccount } from '../platform/accounts';
 import { historyDb } from '../platform/history-db';
@@ -247,6 +248,20 @@ export function createMessageHandlers(): MessageHandlers {
       ),
 
     syncContentScripts: () => syncProviderContentScripts(),
+
+    detectTargetBranches: async ({ providers }) => {
+      const accounts = await storage.get('accounts');
+      const wanted = connectedProviders(accounts).filter((p) => !providers?.length || providers.includes(p));
+
+      const sources = await Promise.all(
+        wanted.map(async (provider) => {
+          const client = await createClient(provider);
+          return { client, username: (await ensureMe(client)).username };
+        }),
+      );
+
+      return detectTargetBranches(sources);
+    },
 
     saveRule: ({ rule }) =>
       stateLock.run(() =>

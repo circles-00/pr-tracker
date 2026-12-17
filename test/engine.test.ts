@@ -260,6 +260,14 @@ const githubFetch = async (u: URL, init: FetchInit): Promise<Response> => {
   if (compare) return ok({ status: compare[1] === compare[2] ? 'identical' : 'ahead' });
   if (path === '/graphql') {
     const body = JSON.parse(init.body!) as { query: string };
+    if (body.query.includes('search(')) {
+      const nodes = [
+        { baseRefName: 'main', createdAt: '2025-01-03T00:00:00Z', repository: { nameWithOwner: 'acme/web' } },
+        { baseRefName: 'main', createdAt: '2025-01-02T00:00:00Z', repository: { nameWithOwner: 'acme/web' } },
+        { baseRefName: 'release', createdAt: '2025-01-01T00:00:00Z', repository: { nameWithOwner: 'acme/api' } },
+      ];
+      return ok({ data: { search: { nodes } } });
+    }
     if (body.query.includes('enablePullRequestAutoMerge')) {
       if (gh.autoMergeError) return ok({ errors: [{ message: gh.autoMergeError }] });
       gh.pr = { ...gh.pr, auto_merge: { enabled_by: { login: 'nikgh' } } };
@@ -304,14 +312,19 @@ const glWatch = (mr: GitLabMergeRequest, autoPromote: AutoPromote, notify = ALL_
   createWatch('gitlab', toChangeRequest(mr), { ruleId: null, notify, autoPromote });
 const titles = () => notifications.map((n) => n.title);
 
-test('feature → develop → auto promotion → master pipeline → staging', async () => {
+test('feature → develop → auto promotion → master pipeline → deployed', async () => {
   // Pre-multi-provider installs stored a single GitLab login under `auth`.
   local.auth = { kind: 'pat', token: 't' };
   local.settings = { baseUrl: 'https://gitlab.com', oauthClientId: '', pollMinutes: 1 };
+  // Promotion is opt-in per repo.
+  local.repos = { [PID]: { projectId: PID, path: 'g/app', deployBranch: 'master', promotion: { from: 'develop', to: 'master' } } };
   await runPollTick();
   assert.equal(local.auth, undefined, 'legacy auth key removed');
   assert.deepEqual((await store.get('accounts')).gitlab?.auth, { kind: 'pat', token: 't' }, 'migrated to accounts.gitlab');
   assert.equal((await store.get('accounts')).gitlab?.me?.username, 'nik');
+  const [glRule] = await store.get('rules');
+  assert.deepEqual(glRule.targetBranches, ['develop'], 'default rule targets the branch recent MRs go to');
+  assert.deepEqual(glRule.providers, ['gitlab']);
   assert.equal((await firstWatch()).stage, 'open', 'picks up open MR from the last 7 days on first sign-in');
   await store.update('watches', (all) => {
     for (const w of Object.values(all)) w.autoPromote = 'on';
@@ -342,7 +355,7 @@ test('feature → develop → auto promotion → master pipeline → staging', a
   assert.equal(w.stage, 'on_master');
   assert.equal(w.pipeline?.status, 'running');
   assert.ok(titles().includes('Merged into master'));
-  assert.ok(!titles().includes('✅ On staging'), 'merged is not enough, pipeline must finish');
+  assert.ok(!titles().includes('✅ Deployed'), 'merged is not enough, pipeline must finish');
 
   state.pipelines[0].status = 'failed';
   await runPollTick();
@@ -357,11 +370,11 @@ test('feature → develop → auto promotion → master pipeline → staging', a
   assert.ok(coversPipeline(done, 'gitlab', 'g/app', 100), 'master pipeline counts as part of the MR');
   assert.ok(!coversPipeline(done, 'gitlab', 'g/app', 999));
   assert.ok(!coversPipeline(done, 'github', 'g/app', 100), 'same path on another provider is unrelated');
-  assert.ok(titles().includes('✅ On staging'));
+  assert.ok(titles().includes('✅ Deployed'));
 
   await runPollTick();
   assert.equal(Object.keys(await store.get('watches')).length, 0);
-  assert.equal(titles().filter((t) => t === '✅ On staging').length, 1);
+  assert.equal(titles().filter((t) => t === '✅ Deployed').length, 1);
 });
 
 test('pipeline watch notifies when it finishes, with failed job names', async () => {
@@ -383,7 +396,7 @@ test('pipeline watch notifies when it finishes, with failed job names', async ()
   assert.equal(pipeHist.status, 'failed');
 });
 
-test('a develop → master MR is tracked to staging but never promoted', async () => {
+test('a develop → master MR is tracked until deployed but never promoted', async () => {
   const callsBefore = state.calls.length;
   const promoMr = mrJson(3, {
     state: 'merged',
@@ -413,7 +426,7 @@ test('a develop → master MR is tracked to staging but never promoted', async (
   await runPollTick();
   const [latest] = await historyDb.table('mrHistory').recent('by_finishedAt', 1);
   assert.equal(latest.key, w.key);
-  assert.equal(notifications.at(-1)!.title, '✅ On staging');
+  assert.equal(notifications.at(-1)!.title, '✅ Deployed');
   (globalThis as unknown as { fetch: typeof baseFetch }).fetch = baseFetch;
 });
 
@@ -428,8 +441,8 @@ test('manually adding an already-finished MR catches up silently and reports it'
   assert.equal(finished, true);
   assert.equal(w.stage, 'done');
   assert.equal(notifications.length, before, 'no notifications for stages that already happened');
-  assert.match(describeWatch(w, repo), /Already on staging/);
-  assert.ok(w.log.some((l) => l.text === '✅ On staging'), 'stages still recorded in the log');
+  assert.match(describeWatch(w, repo), /Already deployed from master/);
+  assert.ok(w.log.some((l) => l.text === '✅ Deployed'), 'stages still recorded in the log');
   assert.equal(w.catchingUp, undefined);
 });
 
@@ -597,6 +610,9 @@ test('GitHub: a PR is discovered, reports failing checks, threads and approval, 
   assert.ok(gh.authHeaders.every((hdr) => hdr === 'Bearer ghp_test'), 'GitHub calls use a bearer token');
   assert.ok(gh.calls.some((c) => c.includes('/search/issues') && decodeURIComponent(c).includes('author:nikgh')));
   assert.equal((await store.get('repos'))['gh:acme/web']?.deployBranch, 'main');
+  const ghRule = (await store.get('rules')).find((r) => r.providers?.includes('github'));
+  assert.equal(ghRule?.name, 'All my PRs', 'GitHub gets its own rule instead of inheriting GitLab branches');
+  assert.deepEqual(ghRule?.targetBranches, ['main', 'release'], 'covers 80% of recent PRs, most used first');
 
   gh.runs.push({ id: 501, workflow_id: 1, name: 'CI', status: 'completed', conclusion: 'failure', head_sha: 'h1', head_branch: 'feat-search', event: 'pull_request' });
   gh.threads = [
@@ -633,8 +649,8 @@ test('GitHub: a PR is discovered, reports failing checks, threads and approval, 
   await runPollTick();
   assert.equal((await store.get('watches'))[key], undefined, 'finished');
   const last = notifications.at(-1)!;
-  assert.equal(last.title, '✅ On staging');
-  assert.match(last.message, /Deploy run passed\./);
+  assert.equal(last.title, '✅ Deployed');
+  assert.match(last.message, /Deploy run on main passed\./);
   const [done] = await historyDb.table('mrHistory').recent('by_finishedAt', 1);
   assert.equal(done.key, key);
   assert.ok(coversPipeline(done, 'github', 'acme/web', 502));
@@ -714,4 +730,46 @@ test('settings from before multi-provider support move into providers.gitlab', (
   assert.equal(s.providers.github.baseUrl, 'https://github.com');
   assert.equal(s.pollMinutes, 3);
   assert.equal('baseUrl' in s, false);
+});
+
+test('promotion is off by default: a merge into develop is deployed once develop CI passes', async () => {
+  const { createDefaultRule } = await import('../src/shared/rules');
+  assert.equal(createDefaultRule().autoPromote, 'off');
+
+  await store.update('repos', (all) => {
+    delete all[PID];
+  });
+  state.feature = { iid: 1, state: 'merged' as unknown as 'opened', target_branch: 'develop', merge_commit_sha: 'f7' };
+  state.pipelines.push({ id: 700, status: 'running', ref: 'develop', sha: 'f7' });
+
+  const w = glWatch(mrJson(1, state.feature), 'off');
+  await catchUpWatch(new GitLabClient('https://gitlab.com'), w);
+  assert.equal((await store.get('repos'))[PID].promotion, null, 'detection never enables promotion');
+  assert.equal(w.stage, 'on_master', 'tracks the branch the MR merged into');
+  assert.equal(w.pipeline?.id, 700);
+  assert.match(stageText(w, (await store.get('repos'))[PID]).text, /On develop · pipeline running/);
+
+  state.pipelines.find((p) => p.id === 700)!.status = 'success';
+  const res = await catchUpWatch(new GitLabClient('https://gitlab.com'), w);
+  assert.equal(res.finished, true);
+  assert.equal(w.stage, 'done');
+  assert.equal(stageText(w).text, 'Deployed');
+  assert.ok(w.log.some((l) => l.text === '✅ Deployed'));
+});
+
+test('target branch detection ranks by use, breaks ties by recency, and suggests the branches covering most work', async () => {
+  const { rankTargetBranches } = await import('../src/domain/target-branches');
+  const at = (d: number) => `2025-01-${String(d).padStart(2, '0')}T00:00:00Z`;
+  const change = (targetBranch: string, d: number) => ({ projectPath: 'g/app', targetBranch, createdAt: at(d) });
+
+  const stats = rankTargetBranches([
+    ...Array.from({ length: 8 }, (_, i) => change('dev', i + 1)),
+    change('main', 20),
+    change('hotfix', 21),
+  ]);
+  assert.deepEqual(stats.ranked.map((r) => r.branch), ['dev', 'hotfix', 'main'], 'ties go to the most recent');
+  assert.deepEqual(stats.suggested, ['dev'], 'dev alone covers 80%');
+  assert.equal(stats.sample, 10);
+
+  assert.deepEqual(rankTargetBranches([]).suggested, [], 'no history means any branch');
 });

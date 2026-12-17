@@ -76,7 +76,7 @@ function onboarding(): HTMLElement {
     'div',
     { class: 'card onboarding stack' },
     h('div', { class: 'onboarding-logos' }, PROVIDERS.map((p) => providerLogo(p, 'plogo plogo-lg'))),
-    h('strong', {}, 'Track your changes all the way to staging'),
+    h('strong', {}, 'Track your changes until they’re deployed'),
     h(
       'div',
       { class: 'small muted' },

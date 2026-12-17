@@ -67,13 +67,13 @@ export async function renderRepos(container: HTMLElement): Promise<void> {
       h(
         'div',
         { class: 'small muted' },
-        'Auto-detected on first watch. Leave “Promote from” empty for repos where MRs go straight to the deploy branch.',
+        'Changes are tracked on the branch they merge into. Promotion is off by default: set “Promote from” (e.g. develop) to also follow develop → deploy branch promotion MRs / PRs.',
       ),
       repos.length
         ? h(
             'table',
             {},
-            h('tr', {}, h('th', {}, 'Repo'), h('th', {}, 'Promote from'), h('th', {}, 'Deploy'), h('th', {})),
+            h('tr', {}, h('th', {}, 'Repo'), h('th', {}, 'Promote from'), h('th', {}, 'Promote to'), h('th', {})),
             repos.map(repoRow),
           )
         : h('div', { class: 'muted small' }, 'None yet.'),

@@ -1,14 +1,14 @@
 # PR Tracker
 
-Chrome extension for tracking GitLab merge requests and GitHub pull requests from merge to staging, with optional automatic branch promotion and pipeline / Actions notifications. Connect GitLab, GitHub, or both (one account per provider).
+Chrome extension for tracking GitLab merge requests and GitHub pull requests from merge until deployed, with optional automatic branch promotion and pipeline / Actions notifications. Connect GitLab, GitHub, or both (one account per provider).
 
 ## Why
 
-In teams using a two-branch release flow (for example `develop -> master`), merging a feature MR into `develop` does not mean the change is live on staging yet — it still needs to be promoted and pass the deploy branch pipeline. Even on simpler single-branch repos (`feature -> main/master`), you still have to keep checking whether the post-merge pipeline passed.
+In teams using a two-branch release flow (for example `develop -> master`), merging a feature MR into `develop` does not mean the change is deployed yet — its pipeline still has to pass, and in a promotion flow it also has to be promoted and pass the deploy branch pipeline. Even on simpler single-branch repos (`feature -> main/master`), you still have to keep checking whether the post-merge pipeline passed.
 
-PR Tracker follows each MR through every stage in the background and notifies you when something needs attention or when your change is actually on staging.
+PR Tracker follows each MR through every stage in the background and notifies you when something needs attention or when your change is actually deployed.
 
-> **Note on branch promotion:** The `develop -> master` promotion step is specific to that workflow and is completely optional. Repositories without a `develop` branch skip promotion automatically, and you can disable promotion for any repository in Settings (leave **Promote from** empty) or set **Auto-promote** to `off` per rule or per MR.
+> **Branch promotion is off by default.** Each MR / PR is tracked on the branch it merges into, and counts as deployed when that branch's pipeline (GitLab) or checks (GitHub) pass. To follow a `develop -> master` flow, set **Promote from** for that repository in Settings → Repositories, then choose `ask` or `on` for **Auto-promote** per rule or per MR / PR.
 
 ## Screenshots
 
@@ -27,12 +27,12 @@ PR Tracker follows each MR through every stage in the background and notifies yo
 ## Features
 
 - **GitLab and GitHub:** Connect one account per provider, or both at once. MRs and PRs, pipelines and Actions runs share one popup, feed and set of rules.
-- **End-to-end MR / PR tracking:** Follows MRs through `open` -> `develop` -> `promotion MR` -> `master/main` -> `staging` (or directly `open` -> `master/main` -> `staging` for repos without a promotion branch).
+- **End-to-end MR / PR tracking:** Follows each MR / PR through `open` -> `<target branch>` -> `deployed`, where the target branch's pipeline or checks decide when it's deployed. Repos with promotion enabled go through `open` -> `develop` -> `promotion MR` -> `master/main` -> `deployed`.
 - **Optional auto-promotion:** Configure per rule or per MR to either just watch (`off`), prompt you with a "Promote now" button (`ask`), or automatically open the `develop -> master` MR and enable auto-merge (`on`). Source branches are never deleted.
 - **Standalone pipeline tracking:** Watch any individual GitLab pipeline or GitHub Actions run and get notified when it passes, fails (with failed job names), is canceled, or waits on a manual job.
-- **Rules:** Automatically pick up new MRs and PRs by provider, author (`me` or specific usernames), repository glob patterns, and target branches.
+- **Rules:** Automatically pick up new MRs and PRs by provider, author (`me` or specific usernames), repository glob patterns, and target branches. Target branches are detected from where your recent MRs / PRs go (no assumed `master`); click **↻ Refresh** on a rule to re-detect them.
 - **Notifications:** Desktop notifications, customizable in-page toasts on GitLab and GitHub tabs (configurable corner in Settings), and an unread notification feed in the popup.
-- **Repository auto-detection:** Automatically detects `develop` + `master`/`main` branch layouts on first watch, with manual overrides in Settings.
+- **Per-repo promotion:** Turn on `develop -> master/main` promotion for individual repositories in Settings.
 - **Local storage:** Active watches and settings live in `chrome.storage.local`; completed history and seen records are stored in IndexedDB.
 
 ## Install

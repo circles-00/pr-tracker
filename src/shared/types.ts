@@ -233,3 +233,10 @@ export interface GitLabApprovals {
 }
 
 export type WatchPatch = Partial<Pick<Watch, 'muted' | 'autoPromote' | 'notify'>>;
+
+export interface TargetBranchStats {
+  /** How many recent MRs / PRs were looked at. */
+  sample: number;
+  ranked: { branch: string; count: number }[];
+  suggested: string[];
+}

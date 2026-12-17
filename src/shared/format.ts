@@ -1,5 +1,5 @@
-import { PROVIDER_META, providerOf, shortCrRef, type ProviderId } from './providers';
-import type { NotifySeverity, RepoConfig, Stage, Watch } from './types';
+import { PROVIDER_META, providerOf, shortCrRef } from './providers';
+import type { NotifySeverity, RepoConfig, Watch } from './types';
 
 export type Tone = '' | 'ok' | 'warn' | 'bad';
 
@@ -16,12 +16,25 @@ export function severityToTone(severity: NotifySeverity): Tone {
   }
 }
 
-export function stageLabel(stage: Stage, repo?: RepoConfig, provider: ProviderId = 'gitlab'): string {
-  const { cr, ci } = PROVIDER_META[provider];
-  const promoFrom = repo?.promotion?.from ?? 'develop';
-  const deployBranch = repo?.deployBranch ?? 'master';
+/** True when the change goes through the repo's configured promotion (e.g. develop → master). */
+export function isPromotionPath(watch: Pick<Watch, 'targetBranch' | 'promotion'>, repo?: RepoConfig): boolean {
+  return Boolean(repo?.promotion && (watch.promotion || watch.targetBranch === repo.promotion.from));
+}
 
-  switch (stage) {
+/**
+ * The branch whose CI decides that a change is deployed: the promotion target for promoted changes,
+ * otherwise the branch the MR / PR was merged into.
+ */
+export function deployBranchOf(watch: Pick<Watch, 'targetBranch' | 'promotion'>, repo?: RepoConfig): string {
+  return isPromotionPath(watch, repo) ? repo!.promotion!.to : watch.targetBranch;
+}
+
+export function stageLabel(watch: Watch, repo?: RepoConfig): string {
+  const { cr, ci } = PROVIDER_META[providerOf(watch)];
+  const promoFrom = repo?.promotion?.from ?? 'develop';
+  const deployBranch = deployBranchOf(watch, repo);
+
+  switch (watch.stage) {
     case 'open':
       return 'waiting for merge';
     case 'in_develop':
@@ -31,7 +44,7 @@ export function stageLabel(stage: Stage, repo?: RepoConfig, provider: ProviderId
     case 'on_master':
       return `${deployBranch} ${ci}`;
     case 'done':
-      return 'on staging';
+      return 'deployed';
     case 'closed':
       return 'closed';
     case 'stale':
@@ -42,7 +55,7 @@ export function stageLabel(stage: Stage, repo?: RepoConfig, provider: ProviderId
 export function stageText(watch: Watch, repo?: RepoConfig): { text: string; tone: Tone } {
   const { cr, ci } = PROVIDER_META[providerOf(watch)];
   const promoFrom = repo?.promotion?.from ?? 'develop';
-  const deployBranch = repo?.deployBranch ?? 'master';
+  const deployBranch = deployBranchOf(watch, repo);
 
   switch (watch.stage) {
     case 'open':
@@ -82,7 +95,7 @@ export function stageText(watch: Watch, repo?: RepoConfig): { text: string; tone
     }
 
     case 'done':
-      return { text: 'On staging', tone: 'ok' };
+      return { text: 'Deployed', tone: 'ok' };
     case 'closed':
       return { text: 'Closed', tone: 'bad' };
     case 'stale':
@@ -95,7 +108,7 @@ export function describeWatch(watch: Watch, repo?: RepoConfig): string {
   const { cr, ci } = PROVIDER_META[provider];
   const promoFrom = repo?.promotion?.from ?? 'develop';
   const promoTo = repo?.promotion?.to ?? repo?.deployBranch ?? 'master';
-  const deployBranch = repo?.deployBranch ?? 'master';
+  const deployBranch = deployBranchOf(watch, repo);
 
   switch (watch.stage) {
     case 'open':
@@ -121,11 +134,11 @@ export function describeWatch(watch: Watch, repo?: RepoConfig): string {
         : `Already in ${deployBranch}. Waiting for the ${ci}.`;
 
     case 'done':
-      return '✅ Already on staging, added to history.';
+      return `✅ Already deployed from ${deployBranch}, added to history.`;
     case 'closed':
       return `This ${cr} is closed, added to history.`;
     case 'stale':
-      return 'Merged over a week ago without reaching staging, added to history.';
+      return 'Merged over a week ago and never deployed, added to history.';
   }
 }
 

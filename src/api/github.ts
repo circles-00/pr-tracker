@@ -10,6 +10,7 @@ import type {
   ChangeRequestHit,
   OpenThread,
   Pipeline,
+  RecentChange,
   Project,
   ProviderClient,
   SearchQuery,
@@ -90,6 +91,14 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes { id isResolved comments(first: 1) { nodes { body url author { login } } } }
       }
     }
+  }
+}`;
+
+// REST search hits carry no base branch; GraphQL search returns it in one call.
+const RECENT_PRS_QUERY = `
+query($q: String!, $first: Int!) {
+  search(query: $q, type: ISSUE, first: $first) {
+    nodes { ... on PullRequest { baseRefName createdAt repository { nameWithOwner } } }
   }
 }`;
 
@@ -261,6 +270,18 @@ export class GitHubClient extends ApiClient implements ProviderClient {
         state: item.pull_request?.merged_at ? 'merged' : item.state === 'open' ? 'open' : 'closed',
       };
     });
+  }
+
+  async recentChangeRequests(author: string, limit: number): Promise<RecentChange[]> {
+    const data = await this.graphql<{
+      search: { nodes: ({ baseRefName?: string; createdAt?: string; repository?: { nameWithOwner: string } } | null)[] };
+    }>(RECENT_PRS_QUERY, { q: `is:pr author:${author} sort:created-desc`, first: Math.min(limit, 100) });
+
+    return data.search.nodes.flatMap((n) =>
+      n?.baseRefName && n.repository
+        ? [{ projectPath: n.repository.nameWithOwner, targetBranch: n.baseRefName, createdAt: n.createdAt ?? '' }]
+        : [],
+    );
   }
 
   async openChangeRequestsBetween(project: ProjectId, source: string, target: string): Promise<ChangeRequest[]> {

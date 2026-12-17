@@ -2,7 +2,7 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoS+bgKsP8OxXsOCoUeH+3hvEvQZTP7fKTOZAXJE66WPeSEXV2Z/j6/IefXE5bfNQ3vv5Vl6Rn1GtrahDriGkDLPuDKm6dFYtfaIiNXmmqadWLNt135uSM03rMCHjRVUDK1L5Eyl+kiMLK60Xtvj181vJRILNatsrJTQR/at6DMEnWJ+w9/RaoKwNR8bhAJPLp1JBBWGfS6DwNbh7yUjLQNptG1l17JMXAZ/6R6M4YH8JhSDvQaUDBXGKVwF7tcq0ebGz3Go5Lkh6PO4EfobhQ1KV+nWq7aCkGzj9QBiWSXnwlmyxjk9VejuvapVmljc13a/I6lDH787Op3fheNuNuwIDAQAB",
   "manifest_version": 3,
   "name": "PR Tracker",
-  "description": "Get notified when your GitLab MRs and GitHub PRs reach staging, with optional automatic develop → master promotion.",
+  "description": "Get notified when your GitLab MRs and GitHub PRs are deployed, with optional automatic develop → master promotion.",
   "version": "0.1.0",
   "update_url": "https://raw.githubusercontent.com/circles-00/pr-tracker/main/updates.xml",
   "icons": {

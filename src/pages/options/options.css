@@ -327,3 +327,5 @@ details.server summary { cursor: pointer; width: fit-content; }
 
 /* Repositories */
 .repo-cell { display: flex; align-items: center; gap: 6px; max-width: 260px; }
+.stack-tight { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.detect-hint:empty { display: none; }

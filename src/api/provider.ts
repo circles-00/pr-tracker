@@ -72,6 +72,13 @@ export type AutoMergeResult =
   | { kind: 'pending' }
   | { kind: 'blocked'; reason: string; code: string };
 
+/** Enough of a recent MR / PR to learn which branches someone usually targets. */
+export interface RecentChange {
+  projectPath: string;
+  targetBranch: string;
+  createdAt: string;
+}
+
 export interface SearchQuery {
   author: string;
   createdAfter?: string;
@@ -88,6 +95,8 @@ export interface ProviderClient {
 
   changeRequest(project: ProjectId, number: number): Promise<ChangeRequest>;
   searchChangeRequests(query: SearchQuery): Promise<ChangeRequestHit[]>;
+  /** The author's most recent MRs / PRs across all projects, newest first. */
+  recentChangeRequests(author: string, limit: number): Promise<RecentChange[]>;
   openChangeRequestsBetween(project: ProjectId, source: string, target: string): Promise<ChangeRequest[]>;
   createChangeRequest(project: ProjectId, opts: { source: string; target: string; title: string }): Promise<ChangeRequest>;
   enableAutoMerge(project: ProjectId, cr: ChangeRequest): Promise<AutoMergeResult>;
